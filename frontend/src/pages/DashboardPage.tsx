@@ -1,0 +1,614 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  Activity,
+  BarChart3,
+  Clock,
+  Code2,
+  Database,
+  FolderCode,
+  Globe,
+  GraduationCap,
+  LayoutGrid,
+  Lightbulb,
+  List as ListIcon,
+  Lock,
+  Monitor,
+  MoreVertical,
+  Plus,
+  Radio,
+  Share2,
+  ShoppingBag,
+  Terminal,
+  Trash2,
+  Users,
+  Bug,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { projectsApi, teamApi } from '../services/api';
+import type { Project } from '../types';
+import { WorkspaceShell } from '../components/layout/WorkspaceShell';
+import {
+  Avatar,
+  AvatarGroup,
+  PrimaryButton,
+  SearchInput,
+  StatisticsCard,
+  StatusBadge,
+} from '../components/common/TerraUI';
+import { CreateProjectModal } from '../components/projects/CreateProjectModal';
+
+function renderProjectIcon(iconKey: string) {
+  switch (iconKey) {
+    case 'bag':
+      return <ShoppingBag size={18} />;
+    case 'graduation':
+      return <GraduationCap size={18} />;
+    case 'monitor':
+      return <Monitor size={18} />;
+    case 'chart':
+      return <BarChart3 size={18} />;
+    case 'globe':
+      return <Globe size={18} />;
+    case 'database':
+      return <Database size={18} />;
+    case 'terminal':
+      return <Terminal size={18} />;
+    case 'folder':
+      return <FolderCode size={18} />;
+    default:
+      return <Code2 size={18} />;
+  }
+}
+
+function formatRelativeTime(iso: string): string {
+  const diffMs = Date.now() - new Date(iso).getTime();
+  const mins = Math.max(1, Math.floor(diffMs / 60000));
+  if (mins < 60) return `Updated ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `Updated ${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return `Updated ${days}d ago`;
+}
+
+export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
+  openCreateByDefault = false,
+}) => {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
+
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [collaboratorCount, setCollaboratorCount] = useState<number>(0);
+  const [onlineCount, setOnlineCount] = useState<number>(0);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [navFilter, setNavFilter] = useState<'all' | 'mine' | 'shared' | 'recent'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'archived' | 'private' | 'shared'>('all');
+  const [sortBy, setSortBy] = useState<'recent' | 'name'>('recent');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [createOpen, setCreateOpen] = useState<boolean>(openCreateByDefault);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const f = searchParams.get('filter');
+    if (f === 'mine' || f === 'shared' || f === 'recent') {
+      setNavFilter(f);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (location.pathname === '/projects/new') {
+      setCreateOpen(true);
+    }
+  }, [location.pathname]);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const [projs, teamData] = await Promise.all([
+        projectsApi.list(),
+        teamApi.workspace(),
+      ]);
+      setProjects(projs);
+      setCollaboratorCount(teamData.members.length);
+      setOnlineCount(
+        teamData.members.filter((m) => m.status === 'Online').length
+      );
+    } catch {
+      // handled gracefully with empty state
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const filteredProjects = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return projects
+      .filter((p) => {
+        if (navFilter === 'mine' && p.owner_id !== user?.id) return false;
+        if (navFilter === 'shared' && p.visibility !== 'shared') return false;
+        if (statusFilter === 'active' && p.status !== 'active') return false;
+        if (statusFilter === 'archived' && p.status !== 'archived') return false;
+        if (statusFilter === 'private' && p.visibility !== 'private') return false;
+        if (statusFilter === 'shared' && p.visibility !== 'shared') return false;
+        if (!q) return true;
+        return (
+          p.name.toLowerCase().includes(q) ||
+          (p.description || '').toLowerCase().includes(q) ||
+          p.programming_language.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) =>
+        sortBy === 'name'
+          ? a.name.localeCompare(b.name)
+          : new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+      );
+  }, [projects, navFilter, statusFilter, searchQuery, sortBy, user?.id]);
+
+  const firstName = (user?.name || user?.username || 'Varun').split(/\s+/)[0];
+  const activeProjectsCount = projects.filter((p) => p.status === 'active').length;
+  const sharedProjectsCount = projects.filter((p) => p.visibility === 'shared').length;
+
+  const recentActivity = useMemo(() => {
+    return projects.slice(0, 5).map((p) => ({
+      id: p.id,
+      actor: p.collaborators[0]?.name || firstName,
+      action: `updated ${p.name}`,
+      detail: `Rev ${p.current_revision} • ${p.programming_language}`,
+      time: formatRelativeTime(p.updated_at),
+    }));
+  }, [projects, firstName]);
+
+  const handleToggleArchive = async (p: Project) => {
+    setOpenMenuId(null);
+    const nextStatus = p.status === 'active' ? 'archived' : 'active';
+    const updated = await projectsApi.update(p.id, { status: nextStatus });
+    setProjects((prev) => prev.map((x) => (x.id === p.id ? updated : x)));
+  };
+
+  const handleDeleteProject = async (p: Project) => {
+    setOpenMenuId(null);
+    await projectsApi.remove(p.id);
+    setProjects((prev) => prev.filter((x) => x.id !== p.id));
+  };
+
+  return (
+    <WorkspaceShell
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
+      activeNav={navFilter === 'all' ? 'dashboard' : navFilter}
+      onSelectFilter={(f) => setNavFilter(f)}
+      notifications={recentActivity.slice(0, 3).map((a) => ({
+        id: a.id,
+        title: `${a.actor} ${a.action}`,
+        time: a.time,
+      }))}
+    >
+      {/* Welcome Banner */}
+      <section className="rounded-[18px] bg-gradient-to-r from-[#F5F1EA] via-[#EFEAE0] to-[#E9ECE6] border border-[#E6DED1] p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-5">
+        <div className="max-w-[620px]">
+          <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#EFEAE0] border border-[#DFD6C5] text-[10.5px] font-semibold tracking-[0.06em] uppercase text-[#5C5E56]">
+            <span className="w-2 h-2 rounded-full bg-[#4A7C59]" />
+            WORKSPACE SYNCHRONIZED • REAL-TIME CRDT
+          </span>
+          <h1 className="mt-3 font-serif-editorial text-[32px] sm:text-[38px] font-semibold text-[#242821] leading-tight">
+            Welcome back,{' '}
+            <span className="italic text-[#4A7C59]">{firstName}!</span>
+          </h1>
+          <p className="mt-2 text-[14px] text-[#6F7169] leading-relaxed">
+            Continue building, collaborate with your team, and manage your
+            cloud-native development environments and debugging sessions in real time.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0">
+          <PrimaryButton
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="px-5 py-2.5 shadow-xs"
+          >
+            <Plus size={16} />
+            <span>Create New Project</span>
+          </PrimaryButton>
+        </div>
+      </section>
+
+      {/* 4 Statistics Cards */}
+      <section className="mt-5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <StatisticsCard
+          label="TOTAL PROJECTS"
+          value={String(projects.length).padStart(2, '0')}
+          sublabel={`${activeProjectsCount} active`}
+          icon={<FolderCode size={17} />}
+          progressPercent={Math.min(100, projects.length * 15)}
+        />
+        <StatisticsCard
+          label="ACTIVE PROJECTS"
+          value={String(activeProjectsCount).padStart(2, '0')}
+          sublabel={
+            <StatusBadge tone="green" dot>
+              Live sync
+            </StatusBadge>
+          }
+          icon={<Radio size={17} />}
+          progressPercent={
+            projects.length
+              ? Math.round((activeProjectsCount / projects.length) * 100)
+              : 0
+          }
+        />
+        <StatisticsCard
+          label="SHARED PROJECTS"
+          value={String(sharedProjectsCount).padStart(2, '0')}
+          sublabel="With team access"
+          icon={<Share2 size={17} />}
+          progressPercent={
+            projects.length
+              ? Math.round((sharedProjectsCount / projects.length) * 100)
+              : 0
+          }
+          progressTone="amber"
+        />
+        <StatisticsCard
+          label="COLLABORATORS"
+          value={String(collaboratorCount).padStart(2, '0')}
+          sublabel={`Online now: ${onlineCount}`}
+          icon={<Users size={17} />}
+          footer={
+            <AvatarGroup
+              items={
+                projects[0]?.collaborators?.length
+                  ? projects[0].collaborators
+                  : [{ name: firstName }]
+              }
+              max={4}
+            />
+          }
+        />
+      </section>
+
+      {/* Main Grid + Right Sidebar */}
+      <div className="mt-6 grid grid-cols-1 xl:grid-cols-[1fr_320px] gap-6 items-start">
+        <div className="space-y-4">
+          {/* Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <SearchInput
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Search by name, tag, or language..."
+              className="w-full sm:w-[270px]"
+            />
+
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as any)}
+                aria-label="Filter projects"
+                className="px-3 py-1.5 rounded-[10px] bg-white border border-[#E6DED1] text-[12.5px] text-[#242821] focus:outline-none focus:border-[#4A7C59]"
+              >
+                <option value="all">All Projects</option>
+                <option value="active">Active</option>
+                <option value="archived">Archived</option>
+                <option value="private">Private</option>
+                <option value="shared">Shared</option>
+              </select>
+
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as any)}
+                aria-label="Sort projects"
+                className="px-3 py-1.5 rounded-[10px] bg-white border border-[#E6DED1] text-[12.5px] text-[#242821] focus:outline-none focus:border-[#4A7C59]"
+              >
+                <option value="recent">Recently Updated</option>
+                <option value="name">Name (A–Z)</option>
+              </select>
+
+              <div className="inline-flex rounded-[10px] border border-[#E6DED1] bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('grid')}
+                  aria-label="Grid view"
+                  className={`p-1.5 rounded-[8px] cursor-pointer ${
+                    viewMode === 'grid'
+                      ? 'bg-[#EFEAE0] text-[#242821]'
+                      : 'text-[#6F7169]'
+                  }`}
+                >
+                  <LayoutGrid size={15} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('list')}
+                  aria-label="List view"
+                  className={`p-1.5 rounded-[8px] cursor-pointer ${
+                    viewMode === 'list'
+                      ? 'bg-[#EFEAE0] text-[#242821]'
+                      : 'text-[#6F7169]'
+                  }`}
+                >
+                  <ListIcon size={15} />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Project Cards */}
+          {loading ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {[1, 2, 3, 4].map((i) => (
+                <div
+                  key={i}
+                  className="h-44 rounded-[14px] bg-white border border-[#E6DED1] p-5 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : filteredProjects.length === 0 ? (
+            <div className="rounded-[14px] bg-white border border-[#E6DED1] p-10 text-center">
+              <div className="text-[15px] font-semibold text-[#242821]">
+                No matching projects found
+              </div>
+              <p className="mt-1 text-[13px] text-[#6F7169]">
+                Try clearing your search filter or create a new project workspace.
+              </p>
+              <PrimaryButton
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="mt-4"
+              >
+                <Plus size={15} /> Create New Project
+              </PrimaryButton>
+            </div>
+          ) : (
+            <div
+              className={
+                viewMode === 'grid'
+                  ? 'grid grid-cols-1 md:grid-cols-2 gap-4'
+                  : 'space-y-3'
+              }
+            >
+              {filteredProjects.map((project) => (
+                <div
+                  key={project.id}
+                  onClick={() => navigate(`/projects/${project.id}/ide`)}
+                  className="relative group bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card) hover:border-[#78A886] transition-all cursor-pointer flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <div className="w-10 h-10 rounded-[11px] bg-[#E8F3EB] text-[#4A7C59] flex items-center justify-center shrink-0">
+                          {renderProjectIcon(project.icon)}
+                        </div>
+                        <div>
+                          <h3 className="text-[15.5px] font-semibold text-[#242821] group-hover:text-[#4A7C59] transition-colors leading-snug">
+                            {project.name}
+                          </h3>
+                          <div className="mt-1 flex items-center gap-2 text-[11.5px] text-[#6F7169] flex-wrap">
+                            <span className="inline-flex items-center gap-1 capitalize">
+                              {project.visibility === 'private' ? (
+                                <Lock size={11} />
+                              ) : (
+                                <Users size={11} />
+                              )}
+                              {project.visibility}
+                            </span>
+                            <span>•</span>
+                            <span>{formatRelativeTime(project.updated_at)}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        className="relative"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenMenuId(
+                              openMenuId === project.id ? null : project.id
+                            )
+                          }
+                          aria-label={`Actions for ${project.name}`}
+                          className="p-1.5 rounded-lg text-[#6F7169] hover:bg-[#F5F1EA] cursor-pointer"
+                        >
+                          <MoreVertical size={16} />
+                        </button>
+
+                        {openMenuId === project.id && (
+                          <div className="absolute right-0 mt-1 w-44 bg-white rounded-[12px] border border-[#E6DED1] shadow-lg p-1.5 z-20">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigate(`/projects/${project.id}/ide`)
+                              }
+                              className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[12.5px] hover:bg-[#F5F1EA] cursor-pointer"
+                            >
+                              <Code2 size={14} /> Open in IDE
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigate(`/projects/${project.id}/debug`)
+                              }
+                              className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[12.5px] hover:bg-[#F5F1EA] cursor-pointer"
+                            >
+                              <Bug size={14} /> Open Debugger
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleArchive(project)}
+                              className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[12.5px] hover:bg-[#F5F1EA] cursor-pointer"
+                            >
+                              <Clock size={14} />{' '}
+                              {project.status === 'active'
+                                ? 'Archive Project'
+                                : 'Restore Active'}
+                            </button>
+                            {project.owner_id === user?.id && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteProject(project)}
+                                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[12.5px] text-[#C84C45] hover:bg-[#FDECEB] cursor-pointer"
+                              >
+                                <Trash2 size={14} /> Delete Project
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <p className="mt-3 text-[13px] text-[#6F7169] line-clamp-2 leading-relaxed">
+                      {project.description ||
+                        'Real-time collaborative workspace with synchronized debugging.'}
+                    </p>
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-[#F0ECE4] flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <StatusBadge
+                        tone={
+                          project.programming_language
+                            .toLowerCase()
+                            .includes('python')
+                            ? 'blue'
+                            : project.programming_language
+                                .toLowerCase()
+                                .includes('javascript')
+                            ? 'amber'
+                            : 'neutral'
+                        }
+                        dot
+                      >
+                        {project.programming_language}
+                      </StatusBadge>
+                      <StatusBadge
+                        tone={
+                          project.status === 'active' ? 'green' : 'neutral'
+                        }
+                      >
+                        {project.status.toUpperCase()}
+                      </StatusBadge>
+                    </div>
+                    <AvatarGroup items={project.collaborators} max={3} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Pro-tip Banner */}
+          <div className="rounded-[14px] bg-[#F5F1EA] border border-[#E6DED1] p-4 flex items-start gap-3">
+            <div className="w-8 h-8 rounded-full bg-[#4A7C59] text-white flex items-center justify-center shrink-0">
+              <Lightbulb size={15} />
+            </div>
+            <div>
+              <div className="text-[13px] font-semibold text-[#242821]">
+                CodeSync Revision-Aware Debugging
+              </div>
+              <p className="mt-0.5 text-[12.5px] text-[#6F7169]">
+                If a collaborator edits shared Python code while your debug
+                session is paused, CodeSync keeps your in-memory process intact
+                and alerts you to restart on the latest revision when ready.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Right Column: Recent Activity & Workspace Info */}
+        <aside className="space-y-5">
+          <div className="bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card)">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2 font-semibold text-[15px] text-[#242821]">
+                <Clock size={16} className="text-[#4A7C59]" />
+                <span>Recent Activity</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/workspace/team')}
+                className="text-[12px] font-medium text-[#4A7C59] hover:underline cursor-pointer"
+              >
+                View Team
+              </button>
+            </div>
+
+            <div className="space-y-3.5">
+              {recentActivity.length === 0 ? (
+                <div className="text-[12.5px] text-[#6F7169] py-4 text-center">
+                  No recent project activity yet.
+                </div>
+              ) : (
+                recentActivity.map((item) => (
+                  <div
+                    key={item.id}
+                    onClick={() => navigate(`/projects/${item.id}/ide`)}
+                    className="flex items-start gap-2.5 cursor-pointer hover:bg-[#FAF6F0] p-1.5 -mx-1.5 rounded-lg transition-colors"
+                  >
+                    <Avatar name={item.actor} size="xs" />
+                    <div className="min-w-0">
+                      <div className="text-[12.5px] text-[#242821] leading-snug">
+                        <span className="font-semibold">{item.actor}</span>{' '}
+                        <span className="text-[#4E5149]">{item.action}</span>
+                      </div>
+                      <div className="text-[11px] text-[#8E9087] mt-0.5">
+                        {item.detail} • {item.time}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card) space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-semibold text-[14.5px] text-[#242821]">
+                <Activity size={15} className="text-[#4A7C59]" />
+                <span>Workspace Info</span>
+              </div>
+              <StatusBadge tone="green" dot>
+                Connected
+              </StatusBadge>
+            </div>
+
+            <div className="space-y-2.5 text-[12.5px]">
+              <div className="flex items-center justify-between py-1.5 border-b border-[#F0ECE4]">
+                <span className="text-[#6F7169]">Backend API</span>
+                <span className="font-mono-code text-[#242821]">FastAPI + PG</span>
+              </div>
+              <div className="flex items-center justify-between py-1.5 border-b border-[#F0ECE4]">
+                <span className="text-[#6F7169]">CRDT Sync</span>
+                <span className="font-mono-code text-[#242821]">Yjs WebSocket</span>
+              </div>
+              <div className="flex items-center justify-between py-1.5">
+                <span className="text-[#6F7169]">Debug Runner</span>
+                <span className="font-mono-code text-[#242821]">Isolated Python</span>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <CreateProjectModal
+        open={createOpen}
+        onClose={() => {
+          setCreateOpen(false);
+          if (location.pathname === '/projects/new') {
+            navigate('/dashboard');
+          }
+        }}
+        existingNames={projects.map((p) => p.name)}
+        onCreated={(proj) => {
+          setProjects((prev) => [proj, ...prev]);
+          navigate(`/projects/${proj.id}/ide`);
+        }}
+      />
+    </WorkspaceShell>
+  );
+};

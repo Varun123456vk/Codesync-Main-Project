@@ -1,0 +1,3 @@
+"""
+CodeSync Core Package
+"""

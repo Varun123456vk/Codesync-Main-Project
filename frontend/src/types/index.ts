@@ -1,0 +1,163 @@
+export type MemberRole = 'owner' | 'editor' | 'viewer';
+
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  username: string;
+  status: string;
+  last_active?: string | null;
+  created_at: string;
+}
+
+export interface CollaboratorBrief {
+  user_id: string;
+  name: string;
+  initials: string;
+  role: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description?: string | null;
+  icon: string;
+  owner_id: string;
+  visibility: 'private' | 'shared';
+  programming_language: string;
+  template: string;
+  status: 'active' | 'archived';
+  current_revision: number;
+  collaborators: CollaboratorBrief[];
+  file_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectFile {
+  id: string;
+  project_id: string;
+  path: string;
+  language: string;
+  content: string;
+  content_hash: string;
+  revision: number;
+  last_modified_by?: string | null;
+  last_modified_by_name?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RevisionEvent {
+  id: string;
+  project_id: string;
+  file_id: string;
+  file_path?: string | null;
+  revision: number;
+  updated_by?: string | null;
+  updated_by_name?: string | null;
+  change_summary: string;
+  created_at: string;
+}
+
+export interface DiffLine {
+  type: 'context' | 'removed' | 'added';
+  old_line?: number | null;
+  new_line?: number | null;
+  content: string;
+}
+
+export interface FileDiff {
+  file_id: string;
+  file_path: string;
+  from_revision: number;
+  to_revision: number;
+  updated_by_name?: string | null;
+  added_count: number;
+  removed_count: number;
+  lines: DiffLine[];
+  previous_content: string;
+  latest_content: string;
+}
+
+export type DebugStatus = 'running' | 'paused' | 'stopped' | 'completed' | 'error';
+
+export interface DebugSession {
+  id: string;
+  session_code: string;
+  project_id: string;
+  file_id: string;
+  file_path?: string | null;
+  user_id: string;
+  started_by_name?: string | null;
+  source_hash: string;
+  source_revision: number;
+  status: DebugStatus;
+  process_id?: number | null;
+  current_line?: number | null;
+  output: string;
+  variables: {
+    locals?: Record<string, unknown>;
+    globals?: Record<string, unknown>;
+  };
+  call_stack: Array<{ function: string; file: string; line: number }>;
+  breakpoints: number[];
+  started_at: string;
+  ended_at?: string | null;
+}
+
+export interface CodeChangeCheck {
+  is_stale: boolean;
+  current_hash: string;
+  session_hash: string;
+  current_revision: number;
+  session_revision: number;
+  latest_updated_by?: string | null;
+  modified_file_path?: string | null;
+  message: string;
+}
+
+export interface ProjectMember {
+  id: string;
+  user_id: string;
+  name: string;
+  username: string;
+  email: string;
+  role: MemberRole;
+  status: string;
+  last_active?: string | null;
+  joined_at: string;
+}
+
+export interface Invitation {
+  id: string;
+  project_id?: string | null;
+  project_name?: string | null;
+  email: string;
+  role: MemberRole;
+  status: string;
+  invited_by: string;
+  invited_by_name?: string | null;
+  created_at: string;
+  expires_at?: string | null;
+}
+
+export interface TeamMemberAggregate {
+  user_id: string;
+  name: string;
+  username: string;
+  email: string;
+  role: MemberRole;
+  status: string;
+  last_active?: string | null;
+  joined_at?: string | null;
+  projects: Array<{ project_id: string; name: string; role: MemberRole }>;
+}
+
+export interface RunCodeResult {
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  execution_ms: number;
+  timed_out: boolean;
+}

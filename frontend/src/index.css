@@ -1,0 +1,22 @@
+@import "tailwindcss";
+@import "./styles/theme.css";
+
+@theme {
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-serif: 'Newsreader', Georgia, 'Times New Roman', serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
+
+  --color-terra-bg: #faf6f0;
+  --color-terra-sidebar: #f5f1ea;
+  --color-terra-soft: #f0ece4;
+  --color-terra-card: #ffffff;
+  --color-terra-green: #4a7c59;
+  --color-terra-green-hover: #3d684a;
+  --color-terra-sage: #78a886;
+  --color-terra-mint: #cbead2;
+  --color-terra-ink: #242821;
+  --color-terra-muted: #6f7169;
+  --color-terra-beige: #e6ded1;
+  --color-terra-amber: #b58c49;
+  --color-terra-error: #c84c45;
+}
