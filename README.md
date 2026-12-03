@@ -25,6 +25,7 @@ CodeSync is a real-time collaborative cloud IDE built with **React**, **TypeScri
 - **Node.js** v18+ (tested on `v26.14.0`)
 - **Python** 3.10+ (tested on `3.13.9`)
 - **PostgreSQL** 17 running on `127.0.0.1:5432` (database `codesync`, user `postgres`, password `codesync123`, or configure `.env`)
+- **Docker Engine / Docker Desktop** *(required for live Node.js sandbox container execution; see [DOCKER_SANDBOX.md](./DOCKER_SANDBOX.md))*
 
 ---
 

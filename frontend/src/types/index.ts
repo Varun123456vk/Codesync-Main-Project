@@ -167,3 +167,26 @@ export interface RunCodeResult {
   execution_ms: number;
   timed_out: boolean;
 }
+
+export type RunStatus =
+  | 'queued'
+  | 'preparing'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'stopped'
+  | 'timed_out';
+
+export interface ProjectRun {
+  run_id: string;
+  project_id: string;
+  started_by?: string | null;
+  language: string;
+  entry_file: string;
+  status: RunStatus;
+  exit_code?: number | null;
+  error_message?: string | null;
+  started_at: string;
+  completed_at?: string | null;
+  duration_ms?: number | null;
+}

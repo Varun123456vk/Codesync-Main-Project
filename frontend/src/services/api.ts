@@ -8,6 +8,7 @@ import type {
   Project,
   ProjectFile,
   ProjectMember,
+  ProjectRun,
   RevisionEvent,
   RunCodeResult,
   TeamMemberAggregate,
@@ -219,4 +220,34 @@ export const debugApi = {
         `/debug-sessions/${sessionId}/revision-status`
       )
     ).data,
+};
+
+export const runsApi = {
+  runtimeStatus: async () =>
+    (
+      await apiClient.get<{
+        docker_available: boolean;
+        message: string;
+        supported_languages: string[];
+      }>('/runs/runtime-status')
+    ).data,
+  start: async (
+    projectId: string,
+    entryFile: string,
+    language = 'nodejs',
+    timeoutSeconds = 10
+  ) =>
+    (
+      await apiClient.post<ProjectRun>(`/projects/${projectId}/runs`, {
+        entry_file: entryFile,
+        language,
+        timeout_seconds: timeoutSeconds,
+      })
+    ).data,
+  get: async (runId: string) =>
+    (await apiClient.get<ProjectRun>(`/runs/${runId}`)).data,
+  stop: async (runId: string) =>
+    (await apiClient.post<ProjectRun>(`/runs/${runId}/stop`)).data,
+  list: async (projectId: string) =>
+    (await apiClient.get<ProjectRun[]>(`/projects/${projectId}/runs`)).data,
 };

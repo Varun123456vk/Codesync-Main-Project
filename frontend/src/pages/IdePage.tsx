@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Save,
   Share2,
+  Square,
   Terminal as TerminalIcon,
   Trash2,
   UserPlus,
@@ -22,6 +23,7 @@ import {
   filesApi,
   getAccessToken,
   projectsApi,
+  runsApi,
 } from '../services/api';
 import type {
   CodeChangeCheck,
@@ -29,7 +31,9 @@ import type {
   MemberRole,
   Project,
   ProjectFile,
+  ProjectRun,
   RevisionEvent,
+  RunStatus,
 } from '../types';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
 import {
@@ -75,8 +79,10 @@ export const IdePage: React.FC = () => {
 
   const [bottomTab, setBottomTab] = useState<'terminal' | 'output' | 'problems' | 'debug'>('terminal');
   const [terminalLogs, setTerminalLogs] = useState<string[]>([
-    'CodeSync isolated runner ready. Click Run or Debug to execute Python files.',
+    'Docker execution sandbox ready. Select a Node.js (.js) file and click Run.',
   ]);
+  const [activeRun, setActiveRun] = useState<ProjectRun | null>(null);
+  const [runStatus, setRunStatus] = useState<RunStatus | null>(null);
   const [running, setRunning] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -85,6 +91,7 @@ export const IdePage: React.FC = () => {
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<MemberRole>('editor');
   const projectWsRef = useRef<WebSocket | null>(null);
+  const runWsRef = useRef<WebSocket | null>(null);
 
   const displayName = user?.name || user?.username || 'Developer';
 
@@ -267,25 +274,122 @@ export const IdePage: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
+  useEffect(() => {
+    return () => {
+      runWsRef.current?.close();
+      runWsRef.current = null;
+    };
+  }, []);
+
+  const inferRunLanguage = (path: string): string => {
+    const lower = path.toLowerCase();
+    if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+      return 'nodejs';
+    }
+    if (lower.endsWith('.py')) return 'python';
+    return activeFile?.language || 'nodejs';
+  };
+
   const handleRunCode = async () => {
     if (!activeFile) return;
     if (dirtyFileIds.has(activeFile.id)) {
       await handleSaveFile();
     }
+    runWsRef.current?.close();
+    runWsRef.current = null;
+
     setRunning(true);
     setBottomTab('terminal');
+    setRunStatus('queued');
+    setTerminalLogs([`$ node ${activeFile.path}`, '[sandbox] Queuing Docker execution...']);
+
     try {
-      const res = await debugApi.run(projectId, activeFile.id);
-      const lines = [
-        `$ python ${activeFile.path}`,
-        ...(res.stdout ? res.stdout.trimEnd().split('\n') : []),
-        ...(res.stderr ? res.stderr.trimEnd().split('\n').map((l) => `[stderr] ${l}`) : []),
-        `Process exited with code ${res.exit_code} (${res.execution_ms} ms)`,
-      ];
-      setTerminalLogs(lines);
+      const lang = inferRunLanguage(activeFile.path);
+      const run = await runsApi.start(projectId, activeFile.path, lang, 10);
+      setActiveRun(run);
+      setRunStatus(run.status);
+
+      const token = await getAccessToken();
+      const ws = new WebSocket(
+        `${WS_BASE_URL}/ws/runs/${run.run_id}?token=${encodeURIComponent(token || '')}`
+      );
+      runWsRef.current = ws;
+
+      ws.onmessage = async (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'stdout' && msg.data) {
+            const lines = String(msg.data).replace(/\r\n/g, '\n').split('\n').filter(Boolean);
+            setTerminalLogs((prev) => [...prev, ...lines]);
+          } else if (msg.type === 'stderr' && msg.data) {
+            const lines = String(msg.data)
+              .replace(/\r\n/g, '\n')
+              .split('\n')
+              .filter(Boolean)
+              .map((l) => `[stderr] ${l}`);
+            setTerminalLogs((prev) => [...prev, ...lines]);
+          } else if (msg.type === 'status') {
+            setRunStatus(msg.status);
+            if (msg.status === 'failed' || msg.status === 'completed' || msg.status === 'stopped' || msg.status === 'timed_out') {
+              setRunning(false);
+              if (msg.error) {
+                setTerminalLogs((prev) => [...prev, `[error] ${msg.error}`]);
+              }
+            }
+          } else if (msg.type === 'completed') {
+            setRunStatus(msg.exit_code === 0 ? 'completed' : 'failed');
+            setRunning(false);
+            setTerminalLogs((prev) => [
+              ...prev,
+              `Process exited with code ${msg.exit_code}`,
+            ]);
+          } else if (msg.type === 'timeout') {
+            setRunStatus('timed_out');
+            setRunning(false);
+            setTerminalLogs((prev) => [
+              ...prev,
+              `[timeout] ${msg.data || 'Execution timed out.'}`,
+            ]);
+          } else if (msg.type === 'stopped') {
+            setRunStatus('stopped');
+            setRunning(false);
+            setTerminalLogs((prev) => [
+              ...prev,
+              '[stopped] Execution terminated by user.',
+            ]);
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      };
+
+      ws.onerror = async () => {
+        try {
+          const latest = await runsApi.get(run.run_id);
+          setRunStatus(latest.status);
+          if (latest.error_message) {
+            setTerminalLogs((prev) => [...prev, `[error] ${latest.error_message}`]);
+          }
+        } catch {
+          // ignore
+        } finally {
+          setRunning(false);
+        }
+      };
     } catch (err: any) {
       const msg = err?.response?.data?.detail || 'Execution failed.';
-      setTerminalLogs([`$ python ${activeFile.path}`, `[error] ${msg}`]);
+      setRunStatus('failed');
+      setRunning(false);
+      setTerminalLogs([`$ node ${activeFile.path}`, `[error] ${msg}`]);
+    }
+  };
+
+  const handleStopRun = async () => {
+    if (!activeRun) return;
+    try {
+      const stopped = await runsApi.stop(activeRun.run_id);
+      setActiveRun(stopped);
+      setRunStatus(stopped.status);
     } finally {
       setRunning(false);
     }
@@ -475,12 +579,23 @@ export const IdePage: React.FC = () => {
           <SecondaryButton
             type="button"
             onClick={handleRunCode}
-            disabled={running || !activeFile}
+            disabled={running || !activeFile || project?.user_role === 'viewer'}
             className="!px-3 !py-1.5 !text-[12px]"
           >
             <Play size={13} className="text-[#4A7C59]" />
             <span>{running ? 'Running...' : 'Run'}</span>
           </SecondaryButton>
+
+          {running && activeRun && (
+            <SecondaryButton
+              type="button"
+              onClick={handleStopRun}
+              className="!px-3 !py-1.5 !text-[12px] !text-[#C84C45] !border-[#F4C7C3]"
+            >
+              <Square size={12} />
+              <span>Stop</span>
+            </SecondaryButton>
+          )}
 
           <PrimaryButton
             type="button"
@@ -670,14 +785,21 @@ export const IdePage: React.FC = () => {
                   </button>
                 ))}
               </div>
-              <button
-                type="button"
-                onClick={() => setTerminalLogs([])}
-                title="Clear Console"
-                className="p-1 rounded text-[#8FA195] hover:text-white cursor-pointer"
-              >
-                <Trash2 size={13} />
-              </button>
+              <div className="flex items-center gap-2">
+                {runStatus && (
+                  <span className="px-2 py-0.5 rounded bg-[#223029] text-[10.5px] font-mono-code text-[#A4C3AE] uppercase">
+                    {runStatus}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setTerminalLogs([])}
+                  title="Clear Console"
+                  className="p-1 rounded text-[#8FA195] hover:text-white cursor-pointer"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
             </div>
             <div className="flex-1 p-3 overflow-y-auto ide-dark-scroll font-mono-code text-[12px] text-[#D7E2DA] space-y-1">
               {bottomTab === 'problems' ? (
@@ -692,7 +814,7 @@ export const IdePage: React.FC = () => {
                 )
               ) : terminalLogs.length === 0 ? (
                 <div className="text-[#8FA195]">
-                  Click Run to execute {activeFile?.path || 'your script'} in the isolated Python runner.
+                  Click Run to execute {activeFile?.path || 'your Node.js file'} in the isolated Docker sandbox.
                 </div>
               ) : (
                 terminalLogs.map((line, idx) => (

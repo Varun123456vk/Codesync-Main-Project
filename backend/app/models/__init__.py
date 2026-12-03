@@ -7,6 +7,7 @@ from app.models.file import ProjectFile, FileSnapshot, compute_sha256, filename_
 from app.models.debug_session import DebugSession, DebugStatus
 from app.models.invitation import Invitation
 from app.models.revision import SourceRevisionEvent, YjsDocumentState
+from app.execution.run_models import ProjectRun, RunStatus
 
 __all__ = [
     "User",
@@ -22,4 +23,6 @@ __all__ = [
     "Invitation",
     "SourceRevisionEvent",
     "YjsDocumentState",
+    "ProjectRun",
+    "RunStatus",
 ]
