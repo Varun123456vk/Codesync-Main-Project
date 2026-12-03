@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     EXECUTION_TIMEOUT_SECONDS: int = 10
     EXECUTION_MODE: str = "development"
 
+    # Rate Limiting (per client IP per 60s window)
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_PER_MINUTE: int = 240
+    RATE_LIMIT_AUTH_PER_MINUTE: int = 90
+    RATE_LIMIT_EXEC_PER_MINUTE: int = 60
+
     @property
     def effective_issuer(self) -> str:
         if self.SUPABASE_ISSUER:

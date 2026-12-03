@@ -7,17 +7,22 @@ import {
   Bug,
   CheckCircle2,
   CornerDownRight,
+  Keyboard,
   Lock,
+  Moon,
+  PanelRight,
   Pause,
   Play,
   RefreshCw,
   Save,
   Share2,
   Square,
+  Sun,
   Terminal as TerminalIcon,
   Trash2,
   UserPlus,
   Users,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -96,6 +101,22 @@ export const IdePage: React.FC = () => {
     'Workspace sync initialized.',
   ]);
   const [mobileExplorerOpen, setMobileExplorerOpen] = useState(false);
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
+  const [workspaceLoading, setWorkspaceLoading] = useState(true);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [projectWsStatus, setProjectWsStatus] = useState<
+    'connected' | 'reconnecting' | 'disconnected'
+  >('reconnecting');
+  const [editorTheme, setEditorTheme] = useState<'terra-dark' | 'terra-light'>(() => {
+    if (typeof window === 'undefined') return 'terra-dark';
+    return window.localStorage.getItem('codesync.editorTheme') === 'terra-light'
+      ? 'terra-light'
+      : 'terra-dark';
+  });
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [activeRun, setActiveRun] = useState<ProjectRun | null>(null);
   const [runStatus, setRunStatus] = useState<RunStatus | null>(null);
   const [running, setRunning] = useState(false);
@@ -135,6 +156,8 @@ export const IdePage: React.FC = () => {
   const displayName = user?.name || user?.username || 'Developer';
 
   const loadWorkspace = async () => {
+    setWorkspaceLoading(true);
+    setWorkspaceError(null);
     try {
       const [proj, fileList, revList, sessions] = await Promise.all([
         projectsApi.get(projectId),
@@ -167,8 +190,12 @@ export const IdePage: React.FC = () => {
         setActiveFileId(preferred.id);
         setOpenTabIds(fileList.slice(0, 4).map((f) => f.id));
       }
-    } catch {
-      navigate('/dashboard');
+    } catch (err: any) {
+      setWorkspaceError(
+        err?.response?.data?.detail || 'Unable to load project workspace. Please check your connection and try again.'
+      );
+    } finally {
+      setWorkspaceLoading(false);
     }
   };
 
@@ -176,22 +203,68 @@ export const IdePage: React.FC = () => {
     if (projectId) loadWorkspace();
   }, [projectId]);
 
-  // Project WebSocket for presence & revision notifications
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Project WebSocket for presence, debugging & revision notifications with auto-reconnect + heartbeat
   useEffect(() => {
     if (!projectId) return;
     let active = true;
     let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let attempt = 0;
 
-    getAccessToken().then((token) => {
+    const connectProjectWs = async () => {
       if (!active) return;
+      setProjectWsStatus(attempt === 0 ? 'reconnecting' : 'reconnecting');
+      const token = await getAccessToken();
+      if (!active) return;
+
       ws = new WebSocket(
         `${WS_BASE_URL}/ws/projects/${projectId}?token=${encodeURIComponent(token || '')}`
       );
       projectWsRef.current = ws;
 
+      ws.onopen = () => {
+        attempt = 0;
+        setProjectWsStatus('connected');
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          if (ws?.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+          }
+        }, 25000);
+      };
+
+      ws.onclose = () => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (!active) return;
+        setProjectWsStatus('reconnecting');
+        const delayMs = Math.min(15000, 1000 * 2 ** Math.min(attempt, 4));
+        attempt += 1;
+        reconnectTimer = setTimeout(() => {
+          void connectProjectWs();
+        }, delayMs);
+      };
+
       ws.onmessage = async (event) => {
         try {
           const msg = JSON.parse(event.data);
+          if (msg.type === 'pong') {
+            return;
+          }
           if (msg.type === 'presence' && Array.isArray(msg.collaborators)) {
             setPresence(msg.collaborators);
           } else if (msg.type === 'revision_updated') {
@@ -427,12 +500,17 @@ export const IdePage: React.FC = () => {
           // ignore malformed frames
         }
       };
-    });
+    };
+
+    void connectProjectWs();
 
     return () => {
       active = false;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pingTimer) clearInterval(pingTimer);
       ws?.close();
       projectWsRef.current = null;
+      setProjectWsStatus('disconnected');
     };
   }, [projectId, activeDebug?.id]);
 
@@ -518,19 +596,111 @@ export const IdePage: React.FC = () => {
     }
   };
 
-  const saveFileRef = useRef<() => void>(() => {});
+  const shortcutActionsRef = useRef<{
+    save: () => void;
+    run: () => void;
+    debugOrContinue: () => void;
+    pause: () => void;
+    stepOver: () => void;
+    stepInto: () => void;
+    stepOut: () => void;
+    stopDebug: () => void;
+  }>({
+    save: () => {},
+    run: () => {},
+    debugOrContinue: () => {},
+    pause: () => {},
+    stepOver: () => {},
+    stepInto: () => {},
+    stepOut: () => {},
+    stopDebug: () => {},
+  });
   useEffect(() => {
-    saveFileRef.current = () => {
-      void handleSaveFile();
+    shortcutActionsRef.current = {
+      save: () => {
+        void handleSaveFile();
+      },
+      run: () => {
+        if (!running && activeFile && !isViewer) {
+          void handleRunCode();
+        }
+      },
+      debugOrContinue: () => {
+        if (cdpSession.active) {
+          if (isDebugOwner && cdpSession.status === 'paused') {
+            sendDebugWs({ type: 'continue' });
+          }
+        } else if (!isViewer && activeFile) {
+          void handleStartCdpDebug();
+        }
+      },
+      pause: () => {
+        if (cdpSession.active && isDebugOwner && cdpSession.status === 'running') {
+          sendDebugWs({ type: 'pause' });
+        }
+      },
+      stepOver: () => {
+        if (cdpSession.active && isDebugOwner && cdpSession.status === 'paused') {
+          sendDebugWs({ type: 'step-over' });
+        }
+      },
+      stepInto: () => {
+        if (cdpSession.active && isDebugOwner && cdpSession.status === 'paused') {
+          sendDebugWs({ type: 'step-into' });
+        }
+      },
+      stepOut: () => {
+        if (cdpSession.active && isDebugOwner && cdpSession.status === 'paused') {
+          sendDebugWs({ type: 'step-out' });
+        }
+      },
+      stopDebug: () => {
+        if (cdpSession.active && isDebugOwner) {
+          sendDebugWs({ type: 'stop-debug' });
+        }
+      },
     };
   });
 
-  // Keyboard Ctrl+S save
+  // IDE Keyboard shortcuts (Save, Run, Debug, Pause, Step Over/Into/Out, Stop)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        saveFileRef.current();
+        shortcutActionsRef.current.save();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        shortcutActionsRef.current.run();
+        return;
+      }
+      if (e.key === 'F5') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          shortcutActionsRef.current.stopDebug();
+        } else {
+          shortcutActionsRef.current.debugOrContinue();
+        }
+        return;
+      }
+      if (e.key === 'F6') {
+        e.preventDefault();
+        shortcutActionsRef.current.pause();
+        return;
+      }
+      if (e.key === 'F10') {
+        e.preventDefault();
+        shortcutActionsRef.current.stepOver();
+        return;
+      }
+      if (e.key === 'F11') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          shortcutActionsRef.current.stepOut();
+        } else {
+          shortcutActionsRef.current.stepInto();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -854,6 +1024,35 @@ export const IdePage: React.FC = () => {
     setTimeout(() => setToast(null), 2400);
   };
 
+  const handleUploadFiles = async (fileList: FileList) => {
+    const uploaded: ProjectFile[] = [];
+    for (const f of Array.from(fileList)) {
+      const saved = await filesApi.upload(projectId, f);
+      uploaded.push(saved);
+    }
+    if (uploaded.length > 0) {
+      const refreshed = await filesApi.list(projectId);
+      setFiles(refreshed);
+      const last = uploaded[uploaded.length - 1];
+      setActiveFileId(last.id);
+      setOpenTabIds((prev) => {
+        const merged = new Set(prev);
+        for (const u of uploaded) merged.add(u.id);
+        return Array.from(merged);
+      });
+      setToast(`Uploaded ${uploaded.length} file${uploaded.length > 1 ? 's' : ''}.`);
+      setTimeout(() => setToast(null), 2600);
+    }
+  };
+
+  const handleToggleEditorTheme = () => {
+    setEditorTheme((prev) => {
+      const next = prev === 'terra-dark' ? 'terra-light' : 'terra-dark';
+      window.localStorage.setItem('codesync.editorTheme', next);
+      return next;
+    });
+  };
+
   const handleDeleteFile = async (file: ProjectFile) => {
     await filesApi.remove(projectId, file.id);
     setFiles((prev) => prev.filter((f) => f.id !== file.id));
@@ -1110,8 +1309,58 @@ export const IdePage: React.FC = () => {
           )}
 
           <Avatar name={displayName} size="sm" status="Online" />
+
+          <button
+            type="button"
+            onClick={handleToggleEditorTheme}
+            title={
+              editorTheme === 'terra-dark'
+                ? 'Switch editor to Terra Light'
+                : 'Switch editor to Terra Dark'
+            }
+            className="p-1.5 rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149] cursor-pointer"
+          >
+            {editorTheme === 'terra-dark' ? <Sun size={14} /> : <Moon size={14} />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            title="Keyboard Shortcuts"
+            className="hidden sm:inline-flex p-1.5 rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149] cursor-pointer"
+          >
+            <Keyboard size={14} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileInspectorOpen((v) => !v)}
+            title="Toggle Collaborators & Debugger Panel"
+            className="lg:hidden p-1.5 rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149] cursor-pointer"
+          >
+            <PanelRight size={14} />
+          </button>
         </div>
       </header>
+
+      {(!isOnline || projectWsStatus === 'reconnecting' || wsSyncStatus === 'disconnected') && (
+        <div
+          role="status"
+          className="px-4 py-1.5 bg-[#FCF4E1] border-b border-[#EAD7A7] text-[12px] text-[#8E6826] flex items-center justify-between gap-3 shrink-0"
+        >
+          <span className="inline-flex items-center gap-2">
+            <WifiOff size={13} className="shrink-0" />
+            <span>
+              {!isOnline
+                ? 'You are offline — edits are preserved in Yjs and will auto-merge when connection returns.'
+                : 'Reconnecting to live collaboration channel — CRDT edits will merge automatically.'}
+            </span>
+          </span>
+          <span className="font-mono-code text-[11px] uppercase tracking-wider">
+            {!isOnline ? 'Offline' : 'Reconnecting'}
+          </span>
+        </div>
+      )}
 
       {toast && (
         <div className="px-4 py-1.5 bg-[#E5F3E9] border-b border-[#CBEAD2] text-[12px] text-[#2F6340] flex items-center justify-between">
@@ -1128,8 +1377,36 @@ export const IdePage: React.FC = () => {
         </div>
       )}
 
+      {/* Workspace Loading / Error Banner */}
+      {workspaceError && (
+        <div className="px-4 py-3 bg-[#FDECEB] border-b border-[#F4C7C3] text-[12.5px] text-[#9E3530] flex items-center justify-between gap-3 shrink-0">
+          <span>{workspaceError}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={loadWorkspace}
+              className="px-2.5 py-1 rounded bg-white border border-[#F4C7C3] font-medium cursor-pointer"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/dashboard')}
+              className="underline cursor-pointer"
+            >
+              Dashboard
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main 3-Pane IDE Body */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {workspaceLoading && files.length === 0 && (
+          <div className="absolute inset-0 z-30 bg-[#FAF6F0]/85 flex items-center justify-center text-[13px] text-[#4E5149]">
+            Loading project workspace and collaborative documents...
+          </div>
+        )}
         {/* Left Explorer */}
         <div
           className={`${
@@ -1149,6 +1426,7 @@ export const IdePage: React.FC = () => {
               setMobileExplorerOpen(false);
             }}
             onCreateFile={handleCreateFile}
+            onUploadFiles={handleUploadFiles}
             onRenameFile={handleRenameFile}
             onDeleteFile={handleDeleteFile}
             onRefresh={loadWorkspace}
@@ -1156,8 +1434,12 @@ export const IdePage: React.FC = () => {
           />
         </div>
 
-        {/* Center Dark Editor & Terminal */}
-        <main className="flex-1 flex flex-col min-w-0 bg-[#111714]">
+        {/* Center Editor & Terminal */}
+        <main
+          className={`flex-1 flex flex-col min-w-0 ${
+            editorTheme === 'terra-dark' ? 'bg-[#111714]' : 'bg-white'
+          }`}
+        >
           {/* Editor File Tabs */}
           <div className="h-[38px] bg-[#18201C] border-b border-[#26332C] flex items-center justify-between px-2 overflow-x-auto shrink-0">
             <div className="flex items-center gap-1 min-w-0">
@@ -1264,7 +1546,7 @@ export const IdePage: React.FC = () => {
                 }
                 language={activeFile.language}
                 userName={displayName}
-                themeMode="terra-dark"
+                themeMode={editorTheme}
                 readOnly={project?.user_role === 'viewer'}
                 enableYjs={true}
                 breakpoints={breakpointsByFile[activeFile.path] || []}
@@ -1462,7 +1744,13 @@ export const IdePage: React.FC = () => {
         </main>
 
         {/* Right Collaborators & Debugger Panel */}
-        <aside className="hidden lg:flex w-[280px] shrink-0 bg-[#F5F1EA] border-l border-[#E6DED1] flex-col justify-between h-full">
+        <aside
+          className={`${
+            mobileInspectorOpen
+              ? 'fixed inset-y-[54px] right-0 z-40 flex w-[280px] shadow-xl'
+              : 'hidden'
+          } lg:static lg:flex w-[280px] shrink-0 bg-[#F5F1EA] border-l border-[#E6DED1] flex-col justify-between h-full`}
+        >
           <div className="px-3 pt-2.5 pb-2 border-b border-[#E6DED1] grid grid-cols-2 gap-1.5 bg-[#EFEAE0]">
             <button
               type="button"
@@ -1695,6 +1983,36 @@ export const IdePage: React.FC = () => {
             <PrimaryButton type="submit">Send Invite</PrimaryButton>
           </div>
         </form>
+      </Modal>
+      {/* Keyboard Shortcuts Modal */}
+      <Modal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        title="IDE Keyboard Shortcuts"
+        subtitle="Quick controls for editing, execution, and collaborative debugging"
+      >
+        <div className="p-5 space-y-2.5 text-[12.5px]">
+          {[
+            ['Ctrl / Cmd + S', 'Save active file'],
+            ['Ctrl / Cmd + Enter', 'Run active file in sandbox'],
+            ['F5', 'Start Debugging or Continue'],
+            ['Shift + F5', 'Stop active debug session'],
+            ['F6', 'Pause execution'],
+            ['F10', 'Step Over'],
+            ['F11', 'Step Into'],
+            ['Shift + F11', 'Step Out'],
+          ].map(([keys, desc]) => (
+            <div
+              key={keys}
+              className="flex items-center justify-between py-1.5 border-b border-[#EFEAE0] last:border-0"
+            >
+              <span className="text-[#4E5149]">{desc}</span>
+              <kbd className="px-2 py-0.5 rounded bg-[#FAF6F0] border border-[#E6DED1] font-mono-code text-[11px] text-[#242821]">
+                {keys}
+              </kbd>
+            </div>
+          ))}
+        </div>
       </Modal>
     </div>
   );

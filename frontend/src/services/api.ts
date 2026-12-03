@@ -113,6 +113,18 @@ export const filesApi = {
   remove: async (projectId: string, fileId: string) => {
     await apiClient.delete(`/projects/${projectId}/files/${fileId}`);
   },
+  upload: async (projectId: string, file: File, folder?: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    if (folder && folder.trim()) {
+      form.append('folder', folder.trim());
+    }
+    return (
+      await apiClient.post<ProjectFile>(`/projects/${projectId}/files/upload`, form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      })
+    ).data;
+  },
   revisions: async (projectId: string) =>
     (await apiClient.get<RevisionEvent[]>(`/projects/${projectId}/revisions`))
       .data,

@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Search,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type { ProjectFile } from '../../types';
 
@@ -22,6 +23,7 @@ interface ProjectExplorerProps {
   collaboratorFiles?: Record<string, string[]>; // filePath -> list of initials
   onSelectFile: (file: ProjectFile) => void;
   onCreateFile?: (path: string) => Promise<void>;
+  onUploadFiles?: (files: FileList) => Promise<void>;
   onRenameFile?: (file: ProjectFile, newPath: string) => Promise<void>;
   onDeleteFile?: (file: ProjectFile) => Promise<void>;
   onRefresh?: () => void;
@@ -109,6 +111,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({
   collaboratorFiles = {},
   onSelectFile,
   onCreateFile,
+  onUploadFiles,
   onRenameFile,
   onDeleteFile,
   onRefresh,
@@ -123,6 +126,9 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({
   const [newPath, setNewPath] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const uploadInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const filteredFiles = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -138,16 +144,41 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({
       setCreating(false);
       return;
     }
-    await onCreateFile(clean);
-    setNewPath('');
-    setCreating(false);
+    setActionError(null);
+    try {
+      await onCreateFile(clean);
+      setNewPath('');
+      setCreating(false);
+    } catch (err: any) {
+      setActionError(err?.response?.data?.detail || 'Failed to create file.');
+    }
   };
 
   const handleRenameSubmit = async (file: ProjectFile) => {
     const clean = renameValue.trim();
     setRenamingId(null);
     if (!clean || clean === file.path || !onRenameFile) return;
-    await onRenameFile(file, clean);
+    setActionError(null);
+    try {
+      await onRenameFile(file, clean);
+    } catch (err: any) {
+      setActionError(err?.response?.data?.detail || 'Failed to rename file.');
+    }
+  };
+
+  const handleUploadChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selected = e.target.files;
+    if (!selected || selected.length === 0 || !onUploadFiles) return;
+    setUploading(true);
+    setActionError(null);
+    try {
+      await onUploadFiles(selected);
+    } catch (err: any) {
+      setActionError(err?.response?.data?.detail || 'File upload failed.');
+    } finally {
+      setUploading(false);
+      e.target.value = '';
+    }
   };
 
   const renderNode = (node: TreeNode, depth: number) => {
@@ -287,6 +318,26 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({
               <FilePlus2 size={14} />
             </button>
           )}
+          {!readOnly && onUploadFiles && (
+            <>
+              <input
+                ref={uploadInputRef}
+                type="file"
+                multiple
+                onChange={handleUploadChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => uploadInputRef.current?.click()}
+                title="Upload Source Files"
+                className="p-1 rounded hover:bg-[#E6DED1] text-[#5C5E56] disabled:opacity-45 cursor-pointer"
+              >
+                <Upload size={13} />
+              </button>
+            </>
+          )}
           {onRefresh && (
             <button
               type="button"
@@ -341,7 +392,48 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({
           </div>
         )}
 
-        {tree.map((node) => renderNode(node, 0))}
+        {actionError && (
+          <div className="mx-1.5 my-1 px-2 py-1.5 rounded bg-[#FDECEB] border border-[#F4C7C3] text-[11px] text-[#9E3530] flex items-center justify-between gap-1">
+            <span className="truncate">{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="font-bold cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {tree.length === 0 ? (
+          <div className="px-3 py-4 text-center text-[11.5px] text-[#6F7169] space-y-2">
+            <div>{search ? 'No files match your search.' : 'No files in this project yet.'}</div>
+            {!search && !readOnly && (onCreateFile || onUploadFiles) && (
+              <div className="flex items-center justify-center gap-1.5">
+                {onCreateFile && (
+                  <button
+                    type="button"
+                    onClick={() => setCreating(true)}
+                    className="px-2 py-1 rounded bg-[#E3EDE6] text-[#2F6340] font-medium cursor-pointer"
+                  >
+                    + New File
+                  </button>
+                )}
+                {onUploadFiles && (
+                  <button
+                    type="button"
+                    onClick={() => uploadInputRef.current?.click()}
+                    className="px-2 py-1 rounded bg-white border border-[#E6DED1] text-[#4E5149] font-medium cursor-pointer"
+                  >
+                    Upload
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          tree.map((node) => renderNode(node, 0))
+        )}
       </div>
 
       <div className="px-3 py-2 border-t border-[#E6DED1] text-[11px] font-mono-code text-[#6F7169] flex items-center justify-between">

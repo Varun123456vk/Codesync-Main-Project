@@ -42,10 +42,22 @@
   - Added non-blocking Terra-styled `CodeChangeBanner` displaying `"Code changed since this debug session started. Execution state may belong to an older version."`, affected file name, modifier identity, changed line range, `Stale` badge, and **Restart Debugging**, **Refresh View** (preserves unsaved `dirtyFileIds` edits), and **Dismiss** buttons.
   - Updated Debugger sidebar status indicator to show `Stale` (`amber`) cleanly alongside `Running` / `Paused` / `Stopped`.
 
+### Phase 8: Polish and Reliability (Completed)
+- **Backend Security, Rate Limiting & Error Handling (`security_middleware.py`, `config.py`, `main.py`)**:
+  - Added pure-ASGI `SecurityHeadersMiddleware` (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin`).
+  - Added sliding-window per-IP `RateLimitMiddleware` (`429` + `Retry-After`) across `/api/*` endpoints (configurable limits for general, auth, and execution routes; exempts `/health` and WebSocket upgrades).
+  - Configured explicit CORS methods/headers and consistent JSON error handlers (`detail`, `error_code`, `status_code`) for HTTP exceptions, 422 validation errors, and 500 internal errors.
+- **File Upload & WebSocket Heartbeat (`files.py`, `ws.py`, `api.ts`, `ProjectExplorer.tsx`)**:
+  - Added `POST /api/projects/{project_id}/files/upload` (`MemberRole.EDITOR`, 1 MB size cap, UTF-8 text validation, traversal protection, `revision_updated` broadcast, and Phase 7 debug alert forwarding) plus Explorer upload controls & empty/error states.
+  - Added `ping` -> `pong` WebSocket heartbeat on `/ws/projects/{project_id}` and exponential-backoff auto-reconnect + offline/reconnecting banner in `IdePage.tsx`.
+- **Frontend Shortcuts, Theme, Loading/Error States & Responsive Drawer (`IdePage.tsx`, `TeamWorkspacePage.tsx`, `ChangesPage.tsx`)**:
+  - Added keyboard shortcuts (`Ctrl/Cmd+S`, `Ctrl/Cmd+Enter`, `F5`, `Shift+F5`, `F6`, `F10`, `F11`, `Shift+F11`) with a shortcuts reference modal.
+  - Added Dark / Light editor theme toggle (`codesync-terra-dark` / `codesync-terra-light`), mobile/tablet right panel drawer toggle (`lg:hidden`), and explicit loading & retryable error banners across IDE, Team Workspace, and Changes pages.
+
 ---
 
 ## Verification & Environment Status
-- **Backend Automated Test Suite** (`.\venv\Scripts\pytest.exe -v` in `codesync/backend`): `14 passed, 2 skipped, 1 warning in 58.98s` (`test_phase7_code_change_awareness.py`: 1 passed covering all 9 scenarios via mocked Docker/CDP + real `pycrdt` WebSockets; `test_collaborative_debug_cdp.py`: 2 passed, 1 skipped live Docker; `test_execution_sandbox.py`: 3 passed, 1 skipped live Docker).
-- **Frontend Verification**: `npm.cmd run lint` (`0 errors`, `25 warnings` across 31 files, 629ms) and `npm.cmd run build` (`tsc -b && vite build`, 2842 modules, built in 4.98s).
-- **Live Services Verified Running**: PostgreSQL 17 (`127.0.0.1:5432`), FastAPI backend (`http://127.0.0.1:8000/health` -> `200`), Vite frontend (`http://localhost:5173/login` -> `200`).
-- **Environment Limitation**: Docker CLI / Docker Engine is not installed on the current Windows host, so live Docker container debugging sessions (and interactive 2-browser live debugging verification on `http://localhost:5173`) remain blocked by host Docker unavailability until Docker Desktop is installed and `codesync-node-sandbox:latest` is built.
+- **Backend Automated Test Suite** (`.\venv\Scripts\pytest.exe -v` in `codesync/backend`): `16 passed, 2 skipped, 1 warning in 69.69s` (`test_phase8_reliability.py`: 2 passed; `test_phase7_code_change_awareness.py`: 1 passed; `test_collaborative_debug_cdp.py`: 2 passed, 1 skipped live Docker; `test_execution_sandbox.py`: 3 passed, 1 skipped live Docker; plus all 8 auth/e2e/dashboard tests).
+- **Frontend Verification**: `npm.cmd run lint` (`0 errors`, `30 warnings` across 31 files, 828ms) and `npm.cmd run build` (`tsc -b && vite build`, 2842 modules, built in 5.50s).
+- **Live Services Verified Running**: PostgreSQL 17 (`127.0.0.1:5432`), FastAPI backend (`http://127.0.0.1:8000/health` -> `200`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`), Vite frontend (`http://localhost:5173/login` -> `200`).
+- **Environment Limitation**: Docker CLI / Docker Engine is not installed on the current Windows host, so live Docker container execution and interactive live CDP debugging sessions remain blocked by host Docker unavailability until Docker Desktop is installed and `codesync-node-sandbox:latest` is built.

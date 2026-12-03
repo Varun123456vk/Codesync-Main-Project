@@ -50,9 +50,11 @@ export const TeamWorkspacePage: React.FC = () => {
   const [inviteProjectId, setInviteProjectId] = useState<string>('');
   const [inviteBusy, setInviteBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadAll = async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const [teamRes, invRes, projRes] = await Promise.all([
         teamApi.workspace(),
@@ -72,6 +74,8 @@ export const TeamWorkspacePage: React.FC = () => {
         );
         setSelectedMember(sarah || teamRes.members[0]);
       }
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.detail || 'Failed to load workspace members and invitations.');
     } finally {
       setLoading(false);
     }
@@ -112,21 +116,31 @@ export const TeamWorkspacePage: React.FC = () => {
       setInviteOpen(false);
       setFeedback(`Invitation sent to ${inviteEmail.trim()}.`);
       await loadAll();
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.detail || 'Failed to send collaborator invitation.');
     } finally {
       setInviteBusy(false);
     }
   };
 
   const handleResend = async (id: string) => {
-    await teamApi.resendInvitation(id);
-    setFeedback('Invitation resent.');
-    await loadAll();
+    try {
+      await teamApi.resendInvitation(id);
+      setFeedback('Invitation resent.');
+      await loadAll();
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.detail || 'Failed to resend invitation.');
+    }
   };
 
   const handleCancel = async (id: string) => {
-    await teamApi.cancelInvitation(id);
-    setFeedback('Invitation cancelled.');
-    await loadAll();
+    try {
+      await teamApi.cancelInvitation(id);
+      setFeedback('Invitation cancelled.');
+      await loadAll();
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.detail || 'Failed to cancel invitation.');
+    }
   };
 
   const handleChangeMemberRole = async (
@@ -134,24 +148,32 @@ export const TeamWorkspacePage: React.FC = () => {
     nextRole: MemberRole
   ) => {
     if (!member.projects.length) return;
-    await Promise.all(
-      member.projects.map((p) =>
-        projectsApi.updateMemberRole(p.project_id, member.user_id, nextRole).catch(() => null)
-      )
-    );
-    setFeedback(`Updated role for ${member.name} to ${nextRole}.`);
-    await loadAll();
+    try {
+      await Promise.all(
+        member.projects.map((p) =>
+          projectsApi.updateMemberRole(p.project_id, member.user_id, nextRole)
+        )
+      );
+      setFeedback(`Updated role for ${member.name} to ${nextRole}.`);
+      await loadAll();
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.detail || `Failed to update role for ${member.name}.`);
+    }
   };
 
   const handleRemoveMember = async (member: TeamMemberAggregate) => {
-    await Promise.all(
-      member.projects.map((p) =>
-        projectsApi.removeMember(p.project_id, member.user_id).catch(() => null)
-      )
-    );
-    setSelectedMember(null);
-    setFeedback(`Removed ${member.name} from shared projects.`);
-    await loadAll();
+    try {
+      await Promise.all(
+        member.projects.map((p) =>
+          projectsApi.removeMember(p.project_id, member.user_id)
+        )
+      );
+      setSelectedMember(null);
+      setFeedback(`Removed ${member.name} from shared projects.`);
+      await loadAll();
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.detail || `Failed to remove ${member.name}.`);
+    }
   };
 
   return (
@@ -190,6 +212,29 @@ export const TeamWorkspacePage: React.FC = () => {
           >
             Dismiss
           </button>
+        </div>
+      )}
+
+      {/* Error Banner */}
+      {errorMsg && (
+        <div className="mt-4 px-4 py-2.5 rounded-[12px] bg-[#FDECEB] border border-[#F4C7C3] text-[13px] text-[#9E3530] flex items-center justify-between gap-3">
+          <span>{errorMsg}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={loadAll}
+              className="px-2.5 py-1 rounded bg-white border border-[#F4C7C3] text-[12px] font-medium cursor-pointer"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => setErrorMsg(null)}
+              className="text-[12px] underline cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 

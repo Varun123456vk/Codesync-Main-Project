@@ -3,11 +3,15 @@ CodeSync Backend Main Application
 """
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.config import settings
+from app.core.security_middleware import RateLimitMiddleware, SecurityHeadersMiddleware
 from app.db.database import engine, Base
 import app.models  # noqa: F401
 from app.api.routes.auth import router as auth_router
@@ -44,13 +48,58 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.FRONTEND_ORIGIN, "http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-GitHub-Token"],
 )
+app.add_middleware(SecurityHeadersMiddleware)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "detail": exc.detail,
+            "error_code": f"http_{exc.status_code}",
+            "status_code": exc.status_code,
+        },
+        headers=exc.headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    first = exc.errors()[0] if exc.errors() else {}
+    loc = ".".join(str(p) for p in first.get("loc", []))
+    msg = first.get("msg", "Invalid request input.")
+    detail = f"{loc}: {msg}" if loc else msg
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": detail,
+            "error_code": "validation_error",
+            "status_code": 422,
+            "errors": exc.errors(),
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": "Internal server error. Please try again later.",
+            "error_code": "internal_server_error",
+            "status_code": 500,
+        },
+    )
 
 app.include_router(auth_router, prefix="/api")
 app.include_router(projects_router, prefix="/api")

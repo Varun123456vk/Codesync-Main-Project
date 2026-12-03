@@ -43,6 +43,41 @@
 
 ---
 
+## Phase 8: Polish and Reliability
+
+### Architectural Decisions
+1. **Pure-ASGI Security & Rate-Limiting Middleware**:
+   - Implemented `SecurityHeadersMiddleware` and sliding-window `RateLimitMiddleware` as pure ASGI middleware (rather than `BaseHTTPMiddleware`) so streaming and WebSocket handshakes pass untouched while every HTTP response receives security headers and `/api/*` enforces per-IP limits.
+2. **Reconnect, Heartbeat & Offline Yjs Recovery**:
+   - Added exponential backoff + 25s `ping`/`pong` heartbeat on `/ws/projects/{project_id}` and visible offline/reconnecting status banner alongside Yjs's CRDT state merge upon reconnect.
+3. **File Upload, Shortcuts, Error Surfaces & Theme Switcher**:
+   - Added validated `POST /api/projects/{project_id}/files/upload` (1 MB UTF-8 cap + traversal guard + Explorer UI upload button), IDE keyboard shortcuts + help modal, Terra Dark/Light editor switcher, responsive mobile right drawer, and retryable loading/error banners on IDE, Team Workspace, and Changes pages.
+
+### Files Created
+- `codesync/backend/app/core/security_middleware.py`
+- `codesync/backend/tests/test_phase8_reliability.py`
+
+### Files Modified
+- `codesync/backend/app/core/config.py`
+- `codesync/backend/app/main.py`
+- `codesync/backend/app/api/routes/files.py`
+- `codesync/backend/app/api/routes/ws.py`
+- `codesync/frontend/src/services/api.ts`
+- `codesync/frontend/src/components/ide/ProjectExplorer.tsx`
+- `codesync/frontend/src/pages/IdePage.tsx`
+- `codesync/frontend/src/pages/TeamWorkspacePage.tsx`
+- `codesync/frontend/src/pages/ChangesPage.tsx`
+- `codesync/docs/IMPLEMENTATION_STATUS.md`
+- `codesync/docs/DEVELOPMENT_LOG.md`
+
+### Verification Runs
+- **Backend pytest (`.\venv\Scripts\pytest.exe -v`)**: `16 passed, 2 skipped, 1 warning in 69.69s` (`test_phase8_reliability.py`: 2 passed).
+- **Frontend (`npm.cmd run lint; npm.cmd run build`)**: `oxlint` `Found 30 warnings and 0 errors` (31 files, 828ms); `tsc -b && vite build` `2842 modules transformed`, built in `5.50s`.
+- **Live HTTP Checks**: `GET http://127.0.0.1:8000/health` -> `200 OK` (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`); `GET http://localhost:5173/login` -> `200 OK`.
+
+
+---
+
 ## Phase 7: Code-Change Awareness During Debugging
 
 ### Architectural Decisions
@@ -76,4 +111,39 @@
 - **Backend pytest (`.\venv\Scripts\pytest.exe -v`)**: `14 passed, 2 skipped, 1 warning in 58.98s` (`tests/test_phase7_code_change_awareness.py::test_phase7_code_change_awareness_workflow PASSED`, covering all 9 required scenarios).
 - **Frontend (`npm.cmd run lint; npm.cmd run build`)**: `oxlint` `Found 25 warnings and 0 errors` (31 files, 629ms); `tsc -b && vite build` `2842 modules transformed`, built in `4.98s`.
 - **Live HTTP Checks**: `GET http://127.0.0.1:8000/health` -> `200 OK`; `GET http://localhost:5173/login` -> `200 OK`.
+
+---
+
+## Phase 8: Polish and Reliability
+
+### Architectural Decisions
+1. **Pure-ASGI Security & Rate-Limiting Middleware**:
+   - Implemented `SecurityHeadersMiddleware` and sliding-window `RateLimitMiddleware` as pure ASGI middleware (rather than `BaseHTTPMiddleware`) so streaming and WebSocket handshakes pass untouched while every HTTP response receives security headers and `/api/*` enforces per-IP limits.
+2. **Reconnect, Heartbeat & Offline Yjs Recovery**:
+   - Added exponential backoff + 25s `ping`/`pong` heartbeat on `/ws/projects/{project_id}` and visible offline/reconnecting status banner alongside Yjs's CRDT state merge upon reconnect.
+3. **File Upload, Shortcuts, Error Surfaces & Theme Switcher**:
+   - Added validated `POST /api/projects/{project_id}/files/upload` (1 MB UTF-8 cap + traversal guard + Explorer UI upload button), IDE keyboard shortcuts + help modal, Terra Dark/Light editor switcher, responsive mobile right drawer, and retryable loading/error banners on IDE, Team Workspace, and Changes pages.
+
+### Files Created
+- `codesync/backend/app/core/security_middleware.py`
+- `codesync/backend/tests/test_phase8_reliability.py`
+
+### Files Modified
+- `codesync/backend/app/core/config.py`
+- `codesync/backend/app/main.py`
+- `codesync/backend/app/api/routes/files.py`
+- `codesync/backend/app/api/routes/ws.py`
+- `codesync/frontend/src/services/api.ts`
+- `codesync/frontend/src/components/ide/ProjectExplorer.tsx`
+- `codesync/frontend/src/pages/IdePage.tsx`
+- `codesync/frontend/src/pages/TeamWorkspacePage.tsx`
+- `codesync/frontend/src/pages/ChangesPage.tsx`
+- `codesync/docs/IMPLEMENTATION_STATUS.md`
+- `codesync/docs/DEVELOPMENT_LOG.md`
+
+### Verification Runs
+- **Backend pytest (`.\venv\Scripts\pytest.exe -v`)**: `16 passed, 2 skipped, 1 warning in 69.69s` (`test_phase8_reliability.py`: 2 passed).
+- **Frontend (`npm.cmd run lint; npm.cmd run build`)**: `oxlint` `Found 30 warnings and 0 errors` (31 files, 828ms); `tsc -b && vite build` `2842 modules transformed`, built in `5.50s`.
+- **Live HTTP Checks**: `GET http://127.0.0.1:8000/health` -> `200 OK` (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`); `GET http://localhost:5173/login` -> `200 OK`.
+
 

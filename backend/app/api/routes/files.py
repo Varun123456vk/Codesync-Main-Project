@@ -4,7 +4,7 @@ File operations, source revision tracking, FileSnapshot persistence, and diff co
 import difflib
 from uuid import UUID
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -185,6 +185,121 @@ async def create_file(
     await db.commit()
     await db.refresh(pf)
     return _serialize_file(pf, current_user.name or current_user.username)
+
+
+MAX_UPLOAD_BYTES = 1_048_576  # 1 MB limit for source file uploads
+
+
+@router.post("/files/upload", response_model=FileResponse, status_code=status.HTTP_201_CREATED)
+async def upload_file(
+    project_id: UUID,
+    file: UploadFile = File(...),
+    folder: Optional[str] = Form(default=None),
+    path: Optional[str] = Form(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Upload a UTF-8 source/text file into a project directory, validating path & size."""
+    project = await verify_project_access(project_id, current_user, db, MemberRole.EDITOR)
+    raw_name = (path or file.filename or "").strip()
+    if folder and folder.strip() and not path:
+        raw_name = f"{folder.strip().strip('/')}/{raw_name.lstrip('/')}"
+    clean_path = validate_safe_relative_path(raw_name)
+
+    raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Uploaded file exceeds the 1 MB source file size limit.",
+        )
+    try:
+        text_content = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only UTF-8 encoded source or text files can be uploaded.",
+        ) from exc
+
+    new_hash = compute_sha256(text_content)
+    res = await db.execute(
+        select(ProjectFile).where(
+            ProjectFile.project_id == project_id,
+            ProjectFile.path == clean_path,
+        )
+    )
+    existing = res.scalar_one_or_none()
+    if existing:
+        previous_content = existing.content
+        project.current_revision += 1
+        existing.content = text_content
+        existing.content_hash = new_hash
+        existing.revision = project.current_revision
+        existing.updated_by = current_user.id
+        existing.last_modified_by = current_user.id
+        pf = existing
+        summary = f"Uploaded new version of {clean_path}"
+    else:
+        project.current_revision += 1
+        previous_content = ""
+        pf = ProjectFile(
+            project_id=project_id,
+            name=filename_from_path(clean_path),
+            path=clean_path,
+            language=_detect_language(clean_path),
+            content=text_content,
+            content_hash=new_hash,
+            revision=project.current_revision,
+            updated_by=current_user.id,
+            last_modified_by=current_user.id,
+        )
+        db.add(pf)
+        await db.flush()
+        summary = f"Uploaded {clean_path}"
+
+    db.add(
+        FileSnapshot(
+            file_id=pf.id,
+            revision=pf.revision,
+            text_content=text_content,
+            version_hash=new_hash,
+        )
+    )
+    db.add(
+        SourceRevisionEvent(
+            project_id=project_id,
+            file_id=pf.id,
+            revision=project.current_revision,
+            updated_by=current_user.id,
+            previous_content=previous_content,
+            new_content=text_content,
+            change_summary=summary,
+        )
+    )
+    await db.commit()
+    await db.refresh(pf)
+
+    author_name = current_user.name or current_user.username or "Collaborator"
+    await collab_manager.broadcast_project_event(
+        str(project_id),
+        {
+            "type": "revision_updated",
+            "project_id": str(project_id),
+            "file_id": str(pf.id),
+            "file_path": pf.path,
+            "revision": project.current_revision,
+            "updated_by": author_name,
+            "content_hash": new_hash,
+        },
+    )
+    await docker_debug_manager.on_source_document_updated(
+        project_id=str(project_id),
+        file_id=str(pf.id),
+        file_path=pf.path,
+        new_content=text_content,
+        editor_user_id=str(current_user.id),
+        editor_name=author_name,
+    )
+    return _serialize_file(pf, author_name)
 
 
 @router.get("/files/{file_id}", response_model=FileResponse)

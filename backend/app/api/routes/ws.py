@@ -233,6 +233,10 @@ async def project_events_ws(
                 continue
             msg_type = str(data.get("type") or "")
 
+            if msg_type == "ping":
+                await websocket.send_json({"type": "pong", "ts": data.get("ts")})
+                continue
+
             if msg_type == "active_file":
                 user_info["active_file"] = str(data.get("file_path", ""))[:500]
                 await collab_manager.broadcast_project_event(

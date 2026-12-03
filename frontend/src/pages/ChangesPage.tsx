@@ -44,10 +44,14 @@ export const ChangesPage: React.FC = () => {
   const [revisions, setRevisions] = useState<RevisionEvent[]>([]);
   const [viewMode, setViewMode] = useState<'notification' | 'side-by-side'>('notification');
   const [restarting, setRestarting] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const displayName = user?.name || user?.username || 'Developer';
 
   const loadChanges = async () => {
+    setLoading(true);
+    setErrorMsg(null);
     try {
       const [proj, fileList, sessions, revList] = await Promise.all([
         projectsApi.get(projectId),
@@ -81,9 +85,13 @@ export const ChangesPage: React.FC = () => {
           fileList.find((f) => f.path.endsWith('app.py')) || fileList[0];
         const singleDiff = await filesApi.diff(projectId, targetFile.id);
         setDiffs([singleDiff]);
+      } else {
+        setDiffs([]);
       }
-    } catch {
-      navigate('/dashboard');
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.detail || 'Failed to load revision history for this project.');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -102,6 +110,8 @@ export const ChangesPage: React.FC = () => {
     try {
       await debugApi.restart(session.id);
       navigate(`/projects/${projectId}/debug`);
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.detail || 'Failed to restart debug session.');
     } finally {
       setRestarting(false);
     }
@@ -212,7 +222,33 @@ export const ChangesPage: React.FC = () => {
 
         {/* Main Content */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-7 flex flex-col justify-between gap-6">
-          {viewMode === 'notification' ? (
+          {errorMsg && (
+            <div className="px-4 py-3 rounded-[12px] bg-[#FDECEB] border border-[#F4C7C3] text-[13px] text-[#9E3530] flex items-center justify-between gap-3">
+              <span>{errorMsg}</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={loadChanges}
+                  className="px-2.5 py-1 rounded bg-white border border-[#F4C7C3] text-[12px] font-medium cursor-pointer"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/dashboard')}
+                  className="px-2.5 py-1 rounded text-[12px] font-medium underline cursor-pointer"
+                >
+                  Dashboard
+                </button>
+              </div>
+            </div>
+          )}
+
+          {loading ? (
+            <div className="bg-white rounded-[14px] border border-[#E6DED1] p-8 text-center text-[13px] text-[#6F7169]">
+              Loading source changes and revision timeline...
+            </div>
+          ) : viewMode === 'notification' ? (
             <div className="max-w-[820px] w-full mx-auto bg-white rounded-[18px] border border-[#E6DED1] p-6 sm:p-7 shadow-(--shadow-modal) space-y-5">
               {/* Top Title Row */}
               <div className="flex flex-wrap items-start justify-between gap-3">
