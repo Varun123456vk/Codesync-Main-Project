@@ -5,7 +5,7 @@ from uuid import UUID
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, func
 from sqlalchemy.orm import selectinload
 
 from app.db.database import get_db
@@ -221,15 +221,22 @@ async def create_project(
             )
         )
 
-    for email in project_in.invite_emails:
-        user_res = await db.execute(select(User).where(User.email == email))
+    seen_invite_emails: set[str] = set()
+    added_member_ids: set[UUID] = {current_user.id}
+    for raw_email in project_in.invite_emails:
+        clean_email = raw_email.strip().lower()
+        if not clean_email or clean_email in seen_invite_emails or clean_email == current_user.email.lower():
+            continue
+        seen_invite_emails.add(clean_email)
+        user_res = await db.execute(select(User).where(func.lower(User.email) == clean_email))
         invited_user = user_res.scalar_one_or_none()
-        if invited_user and invited_user.id != current_user.id:
+        if invited_user and invited_user.id not in added_member_ids:
             db.add(ProjectMember(project_id=project.id, user_id=invited_user.id, role=MemberRole.EDITOR))
+            added_member_ids.add(invited_user.id)
         db.add(
             Invitation(
                 project_id=project.id,
-                email=email,
+                email=clean_email,
                 role=MemberRole.EDITOR,
                 status="accepted" if invited_user else "pending",
                 invited_by=current_user.id,
@@ -318,9 +325,20 @@ async def invite_to_project(
     db: AsyncSession = Depends(get_db),
 ):
     project = await verify_project_access(project_id, current_user, db, MemberRole.ADMIN)
-    user_res = await db.execute(select(User).where(User.email == invite_in.email))
+    if invite_in.role == MemberRole.OWNER:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Project ownership cannot be assigned via invitation.",
+        )
+    clean_email = invite_in.email.strip().lower()
+    user_res = await db.execute(select(User).where(func.lower(User.email) == clean_email))
     invited_user = user_res.scalar_one_or_none()
     if invited_user:
+        if invited_user.id == project.owner_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="User is already the project owner.",
+            )
         existing_mem = await db.execute(
             select(ProjectMember).where(
                 ProjectMember.project_id == project_id,
@@ -333,7 +351,7 @@ async def invite_to_project(
 
     inv = Invitation(
         project_id=project_id,
-        email=invite_in.email,
+        email=clean_email,
         role=invite_in.role,
         status="accepted" if invited_user else "pending",
         invited_by=current_user.id,
@@ -377,6 +395,10 @@ async def update_member_role(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
     if member.user_id == project.owner_id and role_in.role != MemberRole.OWNER:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot downgrade project owner")
+    if role_in.role == MemberRole.OWNER and member.user_id != project.owner_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot promote another member to owner")
+    if (member.role == MemberRole.ADMIN or role_in.role == MemberRole.ADMIN) and project.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only project owner can manage admin roles")
     member.role = role_in.role
     await db.commit()
     await db.refresh(member)
@@ -412,6 +434,8 @@ async def remove_member(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Member not found")
     if member.user_id == project.owner_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot remove project owner")
+    if member.role == MemberRole.ADMIN and project.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only project owner can remove an admin")
     await db.delete(member)
     await db.commit()
     return None

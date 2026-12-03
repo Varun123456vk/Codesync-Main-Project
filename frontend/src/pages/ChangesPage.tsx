@@ -107,7 +107,11 @@ export const ChangesPage: React.FC = () => {
     }
   };
 
-  const sessionRev = revCheck?.session_revision ?? session?.source_revision ?? 24;
+  const sessionRev =
+    revCheck?.session_revision ??
+    session?.source_revision ??
+    project?.current_revision ??
+    1;
   const headRev = revCheck?.current_revision ?? project?.current_revision ?? sessionRev;
   const revDelta = Math.max(0, headRev - sessionRev);
 

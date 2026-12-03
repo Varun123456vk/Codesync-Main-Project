@@ -2,9 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpFromLine,
   Bug,
   CheckCircle2,
+  CornerDownRight,
   Lock,
+  Pause,
   Play,
   RefreshCw,
   Save,
@@ -26,6 +30,10 @@ import {
   runsApi,
 } from '../services/api';
 import type {
+  CdpCallFrame,
+  CdpDebugConsoleEntry,
+  CdpDebugSessionState,
+  CodeChangedNotification,
   CodeChangeCheck,
   DebugSession,
   MemberRole,
@@ -46,6 +54,9 @@ import {
 } from '../components/common/TerraUI';
 import { ProjectExplorer } from '../components/ide/ProjectExplorer';
 import { CollaborativeCodeEditor } from '../components/ide/CollaborativeCodeEditor';
+import { VariablesPanel } from '../components/ide/VariablesPanel';
+import { CallStackPanel } from '../components/ide/CallStackPanel';
+import { CodeChangeBanner } from '../components/ide/CodeChangeBanner';
 
 interface PresenceUser {
   user_id: string;
@@ -79,8 +90,12 @@ export const IdePage: React.FC = () => {
 
   const [bottomTab, setBottomTab] = useState<'terminal' | 'output' | 'problems' | 'debug'>('terminal');
   const [terminalLogs, setTerminalLogs] = useState<string[]>([
-    'Docker execution sandbox ready. Select a Node.js (.js) file and click Run.',
+    'Execution runner ready. Python (.py) uses Isolated Python; Node.js (.js) uses Docker Sandbox.',
   ]);
+  const [outputLogs, setOutputLogs] = useState<string[]>([
+    'Workspace sync initialized.',
+  ]);
+  const [mobileExplorerOpen, setMobileExplorerOpen] = useState(false);
   const [activeRun, setActiveRun] = useState<ProjectRun | null>(null);
   const [runStatus, setRunStatus] = useState<RunStatus | null>(null);
   const [running, setRunning] = useState(false);
@@ -90,8 +105,32 @@ export const IdePage: React.FC = () => {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<MemberRole>('editor');
+  const [rightTab, setRightTab] = useState<'collaborators' | 'debugger'>('collaborators');
+  const [breakpointsByFile, setBreakpointsByFile] = useState<Record<string, number[]>>({});
+  const [cdpSession, setCdpSession] = useState<CdpDebugSessionState>({
+    active: false,
+    project_id: projectId,
+    status: 'idle',
+    breakpoints: [],
+    call_stack: [],
+    variables: [],
+  });
+  const [cdpConsoleLogs, setCdpConsoleLogs] = useState<CdpDebugConsoleEntry[]>([]);
+  const [codeChangeAlert, setCodeChangeAlert] = useState<CodeChangedNotification | null>(null);
+  const [restartingDebug, setRestartingDebug] = useState(false);
+  const [refreshingView, setRefreshingView] = useState(false);
   const projectWsRef = useRef<WebSocket | null>(null);
   const runWsRef = useRef<WebSocket | null>(null);
+  const filesRef = useRef<ProjectFile[]>([]);
+  const dirtyFileIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    filesRef.current = files;
+  }, [files]);
+
+  useEffect(() => {
+    dirtyFileIdsRef.current = dirtyFileIds;
+  }, [dirtyFileIds]);
 
   const displayName = user?.name || user?.username || 'Developer';
 
@@ -156,16 +195,233 @@ export const IdePage: React.FC = () => {
           if (msg.type === 'presence' && Array.isArray(msg.collaborators)) {
             setPresence(msg.collaborators);
           } else if (msg.type === 'revision_updated') {
-            const [revList, proj] = await Promise.all([
+            const [revList, proj, fileList] = await Promise.all([
               filesApi.revisions(projectId),
               projectsApi.get(projectId),
+              filesApi.list(projectId),
             ]);
             setRevisions(revList);
             setProject(proj);
+            setFiles(fileList);
+            setOutputLogs((prev) => [
+              ...prev,
+              `[sync] ${msg.updated_by || 'Collaborator'} saved ${msg.file_path || 'file'} (Rev ${msg.revision})`,
+            ]);
             if (activeDebug) {
               const chk = await debugApi.revisionStatus(activeDebug.id);
               setRevCheck(chk);
             }
+          } else if (
+            msg.type === 'debug-session-status' ||
+            msg.type === 'debug-started' ||
+            msg.type === 'debug-session-restarted'
+          ) {
+            const changedFiles = Array.isArray(msg.changed_files) ? msg.changed_files : [];
+            const isStale = Boolean(msg.is_stale);
+            const dismissed = Boolean(msg.notification_dismissed);
+            setCdpSession({
+              active: Boolean(msg.active),
+              session_id: msg.session_id,
+              project_id: msg.project_id || projectId,
+              entry_file: msg.entry_file,
+              status: msg.status || 'idle',
+              owner_user_id: msg.owner_user_id,
+              owner_name: msg.owner_name,
+              current_file: msg.current_file,
+              current_line: msg.current_line,
+              selected_frame_id: msg.selected_frame_id,
+              error: msg.error,
+              breakpoints: Array.isArray(msg.breakpoints) ? msg.breakpoints : [],
+              call_stack: Array.isArray(msg.call_stack) ? msg.call_stack : [],
+              variables: Array.isArray(msg.variables) ? msg.variables : [],
+              is_stale: isStale,
+              stale_since: msg.stale_since ?? null,
+              notification_dismissed: dismissed,
+              changed_files: changedFiles,
+              tracked_file_count: typeof msg.tracked_file_count === 'number' ? msg.tracked_file_count : 0,
+            });
+            if (msg.type === 'debug-session-restarted') {
+              setRestartingDebug(false);
+              setCodeChangeAlert(null);
+              setToast('Debug session restarted on latest code.');
+              setTimeout(() => setToast(null), 2600);
+            } else if (!isStale || dismissed) {
+              setCodeChangeAlert(null);
+            } else if (isStale && !dismissed && changedFiles.length > 0) {
+              const latest = changedFiles[changedFiles.length - 1];
+              setCodeChangeAlert((prev) =>
+                prev || {
+                  session_id: String(msg.session_id || ''),
+                  project_id: projectId,
+                  file_id: latest.file_id,
+                  file_path: latest.file_path,
+                  file_name: latest.file_path.split('/').pop() || latest.file_path,
+                  modified_by: latest.modified_by || 'Collaborator',
+                  modified_by_user_id: latest.modified_by_user_id,
+                  timestamp: latest.modified_at || msg.stale_since || new Date().toISOString(),
+                  changed_line_range: latest.changed_line_range ?? null,
+                  original_hash: latest.original_hash,
+                  current_hash: latest.current_hash,
+                  is_stale: true,
+                  message:
+                    'Code changed since this debug session started. Execution state may belong to an older version.',
+                }
+              );
+            }
+            if (msg.type === 'debug-started' || msg.type === 'debug-session-restarted' || msg.active) {
+              setRightTab('debugger');
+              setBottomTab('debug');
+            }
+            if (msg.current_file) {
+              const match = filesRef.current.find((f) => f.path === msg.current_file);
+              if (match) {
+                setActiveFileId(match.id);
+                setOpenTabIds((prev) => (prev.includes(match.id) ? prev : [...prev, match.id]));
+              }
+            }
+          } else if (msg.type === 'code-changed') {
+            setCodeChangeAlert(msg as CodeChangedNotification);
+            setCdpSession((prev) => ({
+              ...prev,
+              is_stale: true,
+              notification_dismissed: false,
+            }));
+          } else if (msg.type === 'debug-session-stale') {
+            setCdpSession((prev) => ({
+              ...prev,
+              is_stale: true,
+              stale_since: msg.stale_since ?? prev.stale_since,
+              notification_dismissed: false,
+              changed_files: Array.isArray(msg.changed_files) ? msg.changed_files : prev.changed_files,
+            }));
+          } else if (msg.type === 'debug-session-fresh') {
+            setCodeChangeAlert(null);
+            setCdpSession((prev) => ({
+              ...prev,
+              is_stale: false,
+              stale_since: null,
+              notification_dismissed: false,
+              changed_files: [],
+            }));
+          } else if (msg.type === 'source-view-refreshed') {
+            const refreshedFiles: Array<{
+              file_id: string;
+              file_path: string;
+              content: string;
+              content_hash: string;
+              revision: number;
+            }> = Array.isArray(msg.files) ? msg.files : [];
+            const dirtySnapshot = dirtyFileIdsRef.current;
+            if (refreshedFiles.length > 0) {
+              const byId = new Map(refreshedFiles.map((rf) => [rf.file_id, rf]));
+              setFiles((prev) =>
+                prev.map((f) => {
+                  const synced = byId.get(f.id);
+                  if (!synced || dirtySnapshot.has(f.id)) return f;
+                  return {
+                    ...f,
+                    content: synced.content,
+                    content_hash: synced.content_hash,
+                    revision: synced.revision,
+                  };
+                })
+              );
+              setDraftContents((prev) => {
+                const next = { ...prev };
+                for (const rf of refreshedFiles) {
+                  if (!dirtySnapshot.has(rf.file_id)) {
+                    next[rf.file_id] = rf.content;
+                  }
+                }
+                return next;
+              });
+            }
+            setRefreshingView(false);
+            setToast(
+              dirtySnapshot.size > 0
+                ? 'Source view refreshed for synced files (unsaved edits preserved).'
+                : 'Source view refreshed from latest synchronized code.'
+            );
+            setTimeout(() => setToast(null), 2800);
+          } else if (msg.type === 'debug-paused') {
+            setCdpSession((prev) => ({
+              ...prev,
+              active: true,
+              status: 'paused',
+              current_file: msg.current_file ?? prev.current_file,
+              current_line: msg.current_line ?? prev.current_line,
+            }));
+            setRightTab('debugger');
+            if (msg.current_file) {
+              const match = filesRef.current.find((f) => f.path === msg.current_file);
+              if (match) {
+                setActiveFileId(match.id);
+                setOpenTabIds((prev) => (prev.includes(match.id) ? prev : [...prev, match.id]));
+              }
+            }
+          } else if (msg.type === 'debug-resumed') {
+            setCdpSession((prev) => ({
+              ...prev,
+              active: true,
+              status: 'running',
+              current_line: null,
+            }));
+          } else if (msg.type === 'debug-stopped') {
+            setCodeChangeAlert(null);
+            setRestartingDebug(false);
+            setCdpSession((prev) => ({
+              ...prev,
+              active: false,
+              status: 'stopped',
+              current_line: null,
+              call_stack: [],
+              variables: [],
+              is_stale: false,
+              stale_since: null,
+              notification_dismissed: false,
+              changed_files: [],
+            }));
+          } else if (msg.type === 'breakpoint-updated' && Array.isArray(msg.breakpoints)) {
+            const grouped: Record<string, number[]> = {};
+            for (const bp of msg.breakpoints) {
+              if (bp.file_path && typeof bp.line === 'number') {
+                grouped[bp.file_path] = [...(grouped[bp.file_path] || []), bp.line];
+              }
+            }
+            setBreakpointsByFile((prev) => ({ ...prev, ...grouped }));
+            setCdpSession((prev) => ({ ...prev, breakpoints: msg.breakpoints }));
+          } else if (msg.type === 'call-stack-updated') {
+            setCdpSession((prev) => ({
+              ...prev,
+              selected_frame_id: msg.selected_frame_id ?? prev.selected_frame_id,
+              call_stack: Array.isArray(msg.call_stack) ? msg.call_stack : [],
+            }));
+          } else if (msg.type === 'variables-updated') {
+            setCdpSession((prev) => ({
+              ...prev,
+              variables: Array.isArray(msg.variables) ? msg.variables : [],
+            }));
+          } else if (msg.type === 'debug-console-output') {
+            const entry: CdpDebugConsoleEntry = {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              stream: msg.stream || 'stdout',
+              text: String(msg.text || ''),
+              timestamp: new Date().toLocaleTimeString(),
+            };
+            setCdpConsoleLogs((prev) => [...prev.slice(-300), entry]);
+          } else if (msg.type === 'debug-error') {
+            setRestartingDebug(false);
+            setRefreshingView(false);
+            const errText = String(msg.message || 'Debugger error');
+            const entry: CdpDebugConsoleEntry = {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              stream: 'error',
+              text: errText,
+              timestamp: new Date().toLocaleTimeString(),
+            };
+            setCdpConsoleLogs((prev) => [...prev.slice(-300), entry]);
+            setToast(errText);
+            setTimeout(() => setToast(null), 3200);
           }
         } catch {
           // ignore malformed frames
@@ -262,17 +518,24 @@ export const IdePage: React.FC = () => {
     }
   };
 
+  const saveFileRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    saveFileRef.current = () => {
+      void handleSaveFile();
+    };
+  });
+
   // Keyboard Ctrl+S save
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        handleSaveFile();
+        saveFileRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -298,13 +561,54 @@ export const IdePage: React.FC = () => {
     runWsRef.current?.close();
     runWsRef.current = null;
 
+    const lang = inferRunLanguage(activeFile.path);
     setRunning(true);
     setBottomTab('terminal');
+
+    if (lang === 'python') {
+      setRunStatus('running');
+      setTerminalLogs([
+        `$ python ${activeFile.path}`,
+        '[isolated-python] Running file in stripped-env temporary workspace...',
+      ]);
+      try {
+        const res = await debugApi.run(projectId, activeFile.id);
+        const nextLines: string[] = [`$ python ${activeFile.path}`];
+        if (res.stdout) {
+          nextLines.push(
+            ...res.stdout.replace(/\r\n/g, '\n').split('\n').filter(Boolean)
+          );
+        }
+        if (res.stderr) {
+          nextLines.push(
+            ...res.stderr
+              .replace(/\r\n/g, '\n')
+              .split('\n')
+              .filter(Boolean)
+              .map((l) => `[stderr] ${l}`)
+          );
+        }
+        nextLines.push(
+          res.timed_out
+            ? `[timeout] Process timed out after ${res.execution_ms}ms.`
+            : `Process exited with code ${res.exit_code} (${res.execution_ms}ms)`
+        );
+        setTerminalLogs(nextLines);
+        setRunStatus(res.timed_out ? 'timed_out' : res.exit_code === 0 ? 'completed' : 'failed');
+      } catch (err: any) {
+        const msg = err?.response?.data?.detail || 'Python execution failed.';
+        setRunStatus('failed');
+        setTerminalLogs([`$ python ${activeFile.path}`, `[error] ${msg}`]);
+      } finally {
+        setRunning(false);
+      }
+      return;
+    }
+
     setRunStatus('queued');
     setTerminalLogs([`$ node ${activeFile.path}`, '[sandbox] Queuing Docker execution...']);
 
     try {
-      const lang = inferRunLanguage(activeFile.path);
       const run = await runsApi.start(projectId, activeFile.path, lang, 10);
       setActiveRun(run);
       setRunStatus(run.status);
@@ -395,22 +699,152 @@ export const IdePage: React.FC = () => {
     }
   };
 
-  const handleOpenDebug = async () => {
+  const isJsFile = Boolean(
+    activeFile &&
+      (activeFile.path.toLowerCase().endsWith('.js') ||
+        activeFile.path.toLowerCase().endsWith('.mjs') ||
+        activeFile.path.toLowerCase().endsWith('.cjs'))
+  );
+  const isViewer = project?.user_role === 'viewer';
+  const isDebugOwner = Boolean(
+    !cdpSession.active || (cdpSession.owner_user_id && cdpSession.owner_user_id === user?.id)
+  );
+
+  const sendDebugWs = (payload: Record<string, unknown>) => {
+    const ws = projectWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setToast('WebSocket connection is not ready yet.');
+      setTimeout(() => setToast(null), 2600);
+      return;
+    }
+    ws.send(JSON.stringify(payload));
+  };
+
+  const handleStartCdpDebug = async () => {
+    if (!activeFile || isViewer) return;
+    if (!isJsFile) {
+      if (activeFile.path.toLowerCase().endsWith('.py')) {
+        if (dirtyFileIds.has(activeFile.id)) {
+          await handleSaveFile();
+        }
+        navigate(`/projects/${projectId}/debug`);
+      } else {
+        setToast('CDP debugging supports JavaScript (.js, .mjs, .cjs) files; Python (.py) opens the Python Debugger.');
+        setTimeout(() => setToast(null), 3200);
+      }
+      return;
+    }
+    if (dirtyFileIds.has(activeFile.id)) {
+      await handleSaveFile();
+    }
+    setCdpConsoleLogs([]);
+    setBottomTab('debug');
+    setRightTab('debugger');
+
+    const bpList: Array<{ file_path: string; line: number }> = [];
+    for (const [fp, lines] of Object.entries(breakpointsByFile)) {
+      for (const line of lines) {
+        bpList.push({ file_path: fp, line });
+      }
+    }
+    sendDebugWs({
+      type: 'start-debug',
+      entry_file: activeFile.path,
+      breakpoints: bpList,
+    });
+  };
+
+  const handleRestartCdpDebug = async () => {
+    if (!cdpSession.active || !isDebugOwner) return;
     if (activeFile && dirtyFileIds.has(activeFile.id)) {
       await handleSaveFile();
     }
-    navigate(`/projects/${projectId}/debug`);
+    setRestartingDebug(true);
+    const bpList: Array<{ file_path: string; line: number }> = [];
+    for (const [fp, lines] of Object.entries(breakpointsByFile)) {
+      for (const line of lines) {
+        bpList.push({ file_path: fp, line });
+      }
+    }
+    sendDebugWs({
+      type: 'restart-debug',
+      entry_file: cdpSession.entry_file || activeFile?.path,
+      breakpoints: bpList,
+    });
+  };
+
+  const handleRefreshSourceView = () => {
+    setRefreshingView(true);
+    sendDebugWs({
+      type: 'refresh-source-view',
+      file_id: activeFile?.id,
+      file_path: activeFile?.path,
+    });
+  };
+
+  const handleDismissCodeChange = () => {
+    setCodeChangeAlert(null);
+    setCdpSession((prev) => ({ ...prev, notification_dismissed: true }));
+    sendDebugWs({
+      type: 'dismiss-code-change-notification',
+      session_id: cdpSession.session_id,
+    });
+  };
+
+  const handleToggleBreakpoint = (line: number) => {
+    if (!activeFile) return;
+    if (cdpSession.active && !isDebugOwner) {
+      setToast(`Only ${cdpSession.owner_name || 'the session owner'} can edit breakpoints right now.`);
+      setTimeout(() => setToast(null), 2800);
+      return;
+    }
+    const cur = breakpointsByFile[activeFile.path] || [];
+    const exists = cur.includes(line);
+    const next = exists ? cur.filter((l) => l !== line) : [...cur, line].sort((a, b) => a - b);
+    setBreakpointsByFile((prev) => ({ ...prev, [activeFile.path]: next }));
+    if (cdpSession.active && isDebugOwner) {
+      sendDebugWs({
+        type: exists ? 'remove-breakpoint' : 'set-breakpoint',
+        file_path: activeFile.path,
+        line,
+      });
+    }
+  };
+
+  const handleSelectStackFrame = (frame: CdpCallFrame, index: number) => {
+    if (!cdpSession.active || !isDebugOwner) return;
+    const match = files.find((f) => f.path === frame.file_path);
+    if (match) {
+      setActiveFileId(match.id);
+      if (!openTabIds.includes(match.id)) {
+        setOpenTabIds((prev) => [...prev, match.id]);
+      }
+    }
+    sendDebugWs({
+      type: 'select-stack-frame',
+      frame_id: frame.frame_id,
+      frame_index: index,
+    });
   };
 
   const handleCreateFile = async (path: string) => {
-    const created = await filesApi.create(
-      projectId,
-      path,
-      `# ${path}\n`
-    );
+    const lower = path.toLowerCase();
+    const initialBody = lower.endsWith('.json')
+      ? '{}\n'
+      : lower.endsWith('.js') ||
+        lower.endsWith('.ts') ||
+        lower.endsWith('.tsx') ||
+        lower.endsWith('.jsx') ||
+        lower.endsWith('.go') ||
+        lower.endsWith('.java') ||
+        lower.endsWith('.cpp')
+      ? `// ${path}\n`
+      : `# ${path}\n`;
+    const created = await filesApi.create(projectId, path, initialBody);
     setFiles((prev) => [...prev, created]);
     setOpenTabIds((prev) => [...prev, created.id]);
     setActiveFileId(created.id);
+    setOutputLogs((prev) => [...prev, `[file] Created ${created.path} (Rev ${created.revision})`]);
   };
 
   const handleRenameFile = async (file: ProjectFile, newPath: string) => {
@@ -491,6 +925,14 @@ export const IdePage: React.FC = () => {
       {/* Top IDE Header */}
       <header className="h-[54px] px-3 sm:px-4 bg-[#FAF6F0] border-b border-[#E6DED1] flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileExplorerOpen((v) => !v)}
+            className="md:hidden px-2 py-1 rounded-md border border-[#E6DED1] bg-white text-[11.5px] font-medium text-[#242821] cursor-pointer"
+          >
+            Files
+          </button>
+
           <Link to="/dashboard" className="no-underline shrink-0">
             <CodeSyncLogo size={30} subtitle="CLOUD IDE" />
           </Link>
@@ -599,12 +1041,73 @@ export const IdePage: React.FC = () => {
 
           <PrimaryButton
             type="button"
-            onClick={handleOpenDebug}
-            className="!px-3.5 !py-1.5 !text-[12px]"
+            onClick={handleStartCdpDebug}
+            disabled={cdpSession.active || isViewer || !activeFile}
+            title={isJsFile ? 'Start Node.js CDP Debugging in Docker' : 'Open Python Debugger'}
+            className="!px-3 !py-1.5 !text-[12px]"
           >
             <Bug size={13} />
-            <span>Debug</span>
+            <span>{cdpSession.active ? 'Debugging' : 'Start Debugging'}</span>
           </PrimaryButton>
+
+          {cdpSession.active && (
+            <div className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-[10px] bg-white border border-[#E6DED1]">
+              <button
+                type="button"
+                title="Continue"
+                disabled={!isDebugOwner || cdpSession.status !== 'paused'}
+                onClick={() => sendDebugWs({ type: 'continue' })}
+                className="p-1 rounded hover:bg-[#F5F1EA] text-[#4A7C59] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <Play size={13} />
+              </button>
+              <button
+                type="button"
+                title="Pause"
+                disabled={!isDebugOwner || cdpSession.status !== 'running'}
+                onClick={() => sendDebugWs({ type: 'pause' })}
+                className="p-1 rounded hover:bg-[#F5F1EA] text-[#B58C49] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <Pause size={13} />
+              </button>
+              <button
+                type="button"
+                title="Step Over"
+                disabled={!isDebugOwner || cdpSession.status !== 'paused'}
+                onClick={() => sendDebugWs({ type: 'step-over' })}
+                className="p-1 rounded hover:bg-[#F5F1EA] text-[#242821] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <CornerDownRight size={13} />
+              </button>
+              <button
+                type="button"
+                title="Step Into"
+                disabled={!isDebugOwner || cdpSession.status !== 'paused'}
+                onClick={() => sendDebugWs({ type: 'step-into' })}
+                className="p-1 rounded hover:bg-[#F5F1EA] text-[#242821] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <ArrowDownToLine size={13} />
+              </button>
+              <button
+                type="button"
+                title="Step Out"
+                disabled={!isDebugOwner || cdpSession.status !== 'paused'}
+                onClick={() => sendDebugWs({ type: 'step-out' })}
+                className="p-1 rounded hover:bg-[#F5F1EA] text-[#242821] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <ArrowUpFromLine size={13} />
+              </button>
+              <button
+                type="button"
+                title="Stop Debugging"
+                disabled={!isDebugOwner}
+                onClick={() => sendDebugWs({ type: 'stop-debug' })}
+                className="p-1 rounded hover:bg-[#FDECEB] text-[#C84C45] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <Square size={12} />
+              </button>
+            </div>
+          )}
 
           <Avatar name={displayName} size="sm" status="Online" />
         </div>
@@ -628,14 +1131,23 @@ export const IdePage: React.FC = () => {
       {/* Main 3-Pane IDE Body */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Left Explorer */}
-        <div className="hidden md:block w-[236px] shrink-0 h-full">
+        <div
+          className={`${
+            mobileExplorerOpen
+              ? 'fixed inset-y-[54px] left-0 z-40 w-[248px] shadow-xl'
+              : 'hidden'
+          } md:static md:block md:w-[236px] shrink-0 h-full`}
+        >
           <ProjectExplorer
             projectName={project?.name || 'Workspace'}
             files={files}
             activeFileId={activeFile?.id || null}
             dirtyFileIds={dirtyFileIds}
             collaboratorFiles={collaboratorFilesMap}
-            onSelectFile={handleSelectFile}
+            onSelectFile={(f) => {
+              handleSelectFile(f);
+              setMobileExplorerOpen(false);
+            }}
             onCreateFile={handleCreateFile}
             onRenameFile={handleRenameFile}
             onDeleteFile={handleDeleteFile}
@@ -710,6 +1222,37 @@ export const IdePage: React.FC = () => {
             </div>
           )}
 
+          {/* Phase 7: Collaborative Code-Change Awareness Banner */}
+          {cdpSession.active &&
+            isDebugOwner &&
+            !cdpSession.notification_dismissed &&
+            (codeChangeAlert || cdpSession.is_stale) && (
+              <CodeChangeBanner
+                filePath={
+                  codeChangeAlert?.file_path ||
+                  cdpSession.changed_files?.[cdpSession.changed_files.length - 1]?.file_path ||
+                  cdpSession.entry_file ||
+                  activeFile?.path ||
+                  'source file'
+                }
+                modifiedBy={
+                  codeChangeAlert?.modified_by ||
+                  cdpSession.changed_files?.[cdpSession.changed_files.length - 1]?.modified_by
+                }
+                changedLineRange={
+                  codeChangeAlert?.changed_line_range ||
+                  cdpSession.changed_files?.[cdpSession.changed_files.length - 1]
+                    ?.changed_line_range
+                }
+                restarting={restartingDebug}
+                refreshing={refreshingView}
+                canRestart={isDebugOwner}
+                onRestartDebugging={handleRestartCdpDebug}
+                onRefreshView={handleRefreshSourceView}
+                onDismiss={handleDismissCodeChange}
+              />
+            )}
+
           {/* Monaco Collaborative Editor */}
           <div className="flex-1 min-h-0">
             {activeFile ? (
@@ -724,6 +1267,15 @@ export const IdePage: React.FC = () => {
                 themeMode="terra-dark"
                 readOnly={project?.user_role === 'viewer'}
                 enableYjs={true}
+                breakpoints={breakpointsByFile[activeFile.path] || []}
+                activeLine={
+                  cdpSession.active &&
+                  cdpSession.status === 'paused' &&
+                  cdpSession.current_file === activeFile.path
+                    ? cdpSession.current_line ?? null
+                    : null
+                }
+                onToggleBreakpoint={handleToggleBreakpoint}
                 onContentChange={(nextVal) => {
                   setDraftContents((prev) => ({
                     ...prev,
@@ -765,10 +1317,16 @@ export const IdePage: React.FC = () => {
             <div className="h-[34px] px-3 bg-[#141C18] border-b border-[#223029] flex items-center justify-between">
               <div className="flex items-center gap-1">
                 {[
-                  { id: 'terminal' as const, label: 'Terminal' },
-                  { id: 'output' as const, label: 'Output' },
-                  { id: 'problems' as const, label: 'Problems (0)' },
+                  { id: 'terminal' as const, label: 'Console' },
                   { id: 'debug' as const, label: 'Debug Console' },
+                  { id: 'output' as const, label: 'Output' },
+                  {
+                    id: 'problems' as const,
+                    label: `Problems (${
+                      terminalLogs.filter((l) => l.startsWith('[stderr]') || l.startsWith('[error]')).length +
+                      cdpConsoleLogs.filter((l) => l.stream === 'error' || l.stream === 'stderr').length
+                    })`,
+                  },
                 ].map((t) => (
                   <button
                     key={t.id}
@@ -786,14 +1344,32 @@ export const IdePage: React.FC = () => {
                 ))}
               </div>
               <div className="flex items-center gap-2">
+                {cdpSession.status !== 'idle' && (
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10.5px] font-mono-code uppercase ${
+                      cdpSession.status === 'paused'
+                        ? 'bg-[#3C321E] text-[#F4D594]'
+                        : cdpSession.status === 'error'
+                        ? 'bg-[#462121] text-[#F28B82]'
+                        : cdpSession.status === 'running'
+                        ? 'bg-[#1F3A2A] text-[#8CC9A2]'
+                        : 'bg-[#223029] text-[#A4C3AE]'
+                    }`}
+                  >
+                    DBG: {cdpSession.status}
+                  </span>
+                )}
                 {runStatus && (
                   <span className="px-2 py-0.5 rounded bg-[#223029] text-[10.5px] font-mono-code text-[#A4C3AE] uppercase">
-                    {runStatus}
+                    RUN: {runStatus}
                   </span>
                 )}
                 <button
                   type="button"
-                  onClick={() => setTerminalLogs([])}
+                  onClick={() => {
+                    if (bottomTab === 'debug') setCdpConsoleLogs([]);
+                    else setTerminalLogs([]);
+                  }}
                   title="Clear Console"
                   className="p-1 rounded text-[#8FA195] hover:text-white cursor-pointer"
                 >
@@ -803,13 +1379,62 @@ export const IdePage: React.FC = () => {
             </div>
             <div className="flex-1 p-3 overflow-y-auto ide-dark-scroll font-mono-code text-[12px] text-[#D7E2DA] space-y-1">
               {bottomTab === 'problems' ? (
-                <div className="text-[#8FA195]">No syntax or runtime problems detected.</div>
+                (() => {
+                  const errLines = [
+                    ...terminalLogs.filter(
+                      (l) => l.startsWith('[stderr]') || l.startsWith('[error]') || l.startsWith('[timeout]')
+                    ),
+                    ...cdpConsoleLogs
+                      .filter((l) => l.stream === 'error' || l.stream === 'stderr')
+                      .map((l) => `[${l.stream}] ${l.text}`),
+                  ];
+                  return errLines.length === 0 ? (
+                    <div className="text-[#8FA195]">No syntax or runtime problems detected.</div>
+                  ) : (
+                    errLines.map((l, i) => (
+                      <div key={i} className="text-[#F28B82]">
+                        {l}
+                      </div>
+                    ))
+                  );
+                })()
+              ) : bottomTab === 'output' ? (
+                outputLogs.length === 0 ? (
+                  <div className="text-[#8FA195]">No workspace sync events yet.</div>
+                ) : (
+                  outputLogs.map((l, i) => (
+                    <div key={i} className="text-[#A4C3AE]">
+                      {l}
+                    </div>
+                  ))
+                )
               ) : bottomTab === 'debug' ? (
-                activeDebug?.output ? (
+                cdpConsoleLogs.length > 0 ? (
+                  cdpConsoleLogs.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className={
+                        entry.stream === 'error' || entry.stream === 'stderr'
+                          ? 'text-[#F28B82]'
+                          : entry.stream === 'debugger'
+                          ? 'text-[#8CC9A2]'
+                          : 'text-[#D7E2DA]'
+                      }
+                    >
+                      <span className="text-[#6F8578] mr-2">[{entry.timestamp}]</span>
+                      {entry.stream !== 'stdout' && (
+                        <span className="uppercase text-[10.5px] mr-1.5 opacity-80">
+                          [{entry.stream}]
+                        </span>
+                      )}
+                      {entry.text}
+                    </div>
+                  ))
+                ) : activeDebug?.output ? (
                   activeDebug.output.split('\n').map((l, i) => <div key={i}>{l}</div>)
                 ) : (
                   <div className="text-[#8FA195]">
-                    No active debug console logs. Click Debug above to launch the Debugging Workspace.
+                    No active debug console output. Set breakpoints in the gutter and click Start Debugging.
                   </div>
                 )
               ) : terminalLogs.length === 0 ? (
@@ -836,9 +1461,111 @@ export const IdePage: React.FC = () => {
           </section>
         </main>
 
-        {/* Right Collaborators & Live Activity Panel */}
-        <aside className="hidden lg:flex w-[262px] shrink-0 bg-[#F5F1EA] border-l border-[#E6DED1] flex-col justify-between h-full">
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-5">
+        {/* Right Collaborators & Debugger Panel */}
+        <aside className="hidden lg:flex w-[280px] shrink-0 bg-[#F5F1EA] border-l border-[#E6DED1] flex-col justify-between h-full">
+          <div className="px-3 pt-2.5 pb-2 border-b border-[#E6DED1] grid grid-cols-2 gap-1.5 bg-[#EFEAE0]">
+            <button
+              type="button"
+              onClick={() => setRightTab('collaborators')}
+              className={`py-1.5 rounded-[8px] text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                rightTab === 'collaborators'
+                  ? 'bg-white border border-[#E6DED1] text-[#242821] shadow-2xs'
+                  : 'text-[#5C5E56] hover:text-[#242821]'
+              }`}
+            >
+              <Users size={12} /> Collaborators
+            </button>
+            <button
+              type="button"
+              onClick={() => setRightTab('debugger')}
+              className={`py-1.5 rounded-[8px] text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                rightTab === 'debugger'
+                  ? 'bg-white border border-[#E6DED1] text-[#242821] shadow-2xs'
+                  : 'text-[#5C5E56] hover:text-[#242821]'
+              }`}
+            >
+              <Bug size={12} /> Debugger
+              {cdpSession.active && (
+                <span className="w-1.5 h-1.5 rounded-full bg-[#4A7C59]" />
+              )}
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+            {rightTab === 'debugger' ? (
+              <>
+                <div className="bg-white rounded-[12px] border border-[#E6DED1] p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono-code text-[10.5px] font-semibold uppercase tracking-wider text-[#6F7169]">
+                      DEBUG SESSION
+                    </span>
+                    <StatusBadge
+                      tone={
+                        cdpSession.active && cdpSession.is_stale
+                          ? 'amber'
+                          : cdpSession.status === 'paused'
+                          ? 'amber'
+                          : cdpSession.status === 'running' || cdpSession.status === 'starting'
+                          ? 'green'
+                          : cdpSession.status === 'error'
+                          ? 'red'
+                          : 'neutral'
+                      }
+                      dot
+                    >
+                      <span className="capitalize">
+                        {cdpSession.active && cdpSession.is_stale ? 'Stale' : cdpSession.status}
+                      </span>
+                    </StatusBadge>
+                  </div>
+                  {cdpSession.active ? (
+                    <div className="text-[11.5px] text-[#4E5149] space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span>
+                          Owner: <strong>{cdpSession.owner_name}</strong>
+                        </span>
+                        {cdpSession.is_stale && (
+                          <span className="text-[10.5px] font-medium text-[#9E6C24] capitalize">
+                            ({cdpSession.status})
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono-code text-[11px] text-[#6F7169] truncate">
+                        Entry: {cdpSession.entry_file}
+                      </div>
+                      {cdpSession.is_stale && (
+                        <div className="mt-1 px-2.5 py-1.5 rounded-[8px] bg-[#FCF4E1] border border-[#EAD7A7] text-[11px] text-[#8E6826]">
+                          Stale — source changed after debugging started.
+                        </div>
+                      )}
+                      {!isDebugOwner && (
+                        <div className="mt-1.5 px-2.5 py-1.5 rounded-[8px] bg-[#FCF4E1] border border-[#EAD7A7] text-[11px] text-[#8E6826]">
+                          Read-only observer mode. Only {cdpSession.owner_name} can control this session.
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-[11.5px] text-[#6F7169]">
+                      Open a JavaScript file, set gutter breakpoints, and click Start Debugging.
+                    </div>
+                  )}
+                </div>
+
+                <VariablesPanel
+                  variables={cdpSession.variables}
+                  status={cdpSession.status}
+                />
+
+                <CallStackPanel
+                  frames={cdpSession.call_stack}
+                  selectedFrameId={cdpSession.selected_frame_id}
+                  canControl={isDebugOwner}
+                  status={cdpSession.status}
+                  onSelectFrame={handleSelectStackFrame}
+                />
+              </>
+            ) : (
+              <>
             <div>
               <div className="flex items-center justify-between mb-3">
                 <span className="font-mono-code text-[10.5px] font-semibold uppercase tracking-wider text-[#6F7169] inline-flex items-center gap-1.5">
@@ -910,6 +1637,8 @@ export const IdePage: React.FC = () => {
                 ))}
               </div>
             </div>
+              </>
+            )}
           </div>
 
           <div className="p-3 border-t border-[#E6DED1] bg-[#EFEAE0] text-[11px] font-mono-code text-[#4E5149] flex items-center justify-between">
@@ -955,8 +1684,8 @@ export const IdePage: React.FC = () => {
               className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13px]"
             >
               <option value="editor">Editor</option>
+              <option value="admin">Admin</option>
               <option value="viewer">Viewer</option>
-              <option value="owner">Owner</option>
             </select>
           </div>
           <div className="flex justify-end gap-2 pt-2">

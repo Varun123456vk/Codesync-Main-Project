@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from app.db.database import get_db
 from app.api.deps import get_current_user, verify_project_access
+from app.execution.sandbox_manager import validate_safe_relative_path
 from app.models.user import User, MemberRole
 from app.models.file import ProjectFile, FileSnapshot, compute_sha256, filename_from_path
 from app.models.revision import SourceRevisionEvent
@@ -22,6 +23,7 @@ from app.schemas.file import (
     FileDiffResponse,
     DiffLine,
 )
+from app.debugging.docker_debug_manager import docker_debug_manager
 from app.services.collab_manager import collab_manager
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["Files & Revisions"])
@@ -139,9 +141,7 @@ async def create_file(
     db: AsyncSession = Depends(get_db),
 ):
     project = await verify_project_access(project_id, current_user, db, MemberRole.EDITOR)
-    clean_path = file_in.path.strip().lstrip("/")
-    if not clean_path:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File path cannot be empty")
+    clean_path = validate_safe_relative_path(file_in.path)
     existing = await db.execute(
         select(ProjectFile).where(ProjectFile.project_id == project_id, ProjectFile.path == clean_path)
     )
@@ -229,7 +229,8 @@ async def update_file(
             detail=f"Stale revision ({file_in.last_known_revision} < {pf.revision}). Reload latest collaborative state before saving.",
         )
 
-    rename_target = (file_in.new_path or file_in.path or "").strip().lstrip("/")
+    raw_rename = file_in.new_path or file_in.path
+    rename_target = validate_safe_relative_path(raw_rename) if raw_rename and raw_rename.strip() else ""
     renamed = bool(rename_target and rename_target != pf.path)
     if renamed:
         dup = await db.execute(
@@ -305,6 +306,16 @@ async def update_file(
             "content_hash": new_hash,
         },
     )
+
+    if content_changed:
+        await docker_debug_manager.on_source_document_updated(
+            project_id=str(project_id),
+            file_id=str(pf.id),
+            file_path=pf.path,
+            new_content=new_content,
+            editor_user_id=str(current_user.id),
+            editor_name=current_user.name or current_user.username or "Collaborator",
+        )
 
     return _serialize_file(pf, current_user.name or current_user.username)
 

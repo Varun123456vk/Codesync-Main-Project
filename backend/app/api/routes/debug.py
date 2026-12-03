@@ -16,6 +16,7 @@ from app.models.user import User, MemberRole
 from app.models.project import Project
 from app.models.file import ProjectFile
 from app.models.debug_session import DebugSession, DebugStatus
+from app.models.revision import SourceRevisionEvent
 from app.schemas.debug_session import (
     DebugSessionStart,
     DebugSessionResponse,
@@ -361,7 +362,26 @@ async def check_debug_revision_status(
 
     is_stale = (pf.content_hash != ds.source_hash) or (current_rev > ds.source_revision)
     latest_author = None
-    if pf.last_modified_by:
+    modified_path = pf.path
+    if pf.content_hash == ds.source_hash and project and project.current_revision > ds.source_revision:
+        rev_res = await db.execute(
+            select(SourceRevisionEvent)
+            .options(selectinload(SourceRevisionEvent.file), selectinload(SourceRevisionEvent.author))
+            .where(
+                SourceRevisionEvent.project_id == ds.project_id,
+                SourceRevisionEvent.revision > ds.source_revision,
+            )
+            .order_by(SourceRevisionEvent.revision.desc(), SourceRevisionEvent.created_at.desc())
+            .limit(1)
+        )
+        latest_ev = rev_res.scalar_one_or_none()
+        if latest_ev:
+            if latest_ev.file:
+                modified_path = latest_ev.file.path
+            if latest_ev.author:
+                latest_author = latest_ev.author.name or latest_ev.author.username
+
+    if not latest_author and pf.last_modified_by:
         u_res = await db.execute(select(User).where(User.id == pf.last_modified_by))
         u = u_res.scalar_one_or_none()
         if u:
@@ -379,6 +399,6 @@ async def check_debug_revision_status(
         current_revision=current_rev,
         session_revision=ds.source_revision,
         latest_updated_by=latest_author,
-        modified_file_path=pf.path,
+        modified_file_path=modified_path,
         message=msg,
     )

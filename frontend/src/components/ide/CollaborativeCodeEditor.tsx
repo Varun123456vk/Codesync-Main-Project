@@ -3,7 +3,7 @@ import Editor, { type OnMount } from '@monaco-editor/react';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { MonacoBinding } from 'y-monaco';
-import { WS_BASE_URL } from '../../services/api';
+import { WS_BASE_URL, getAccessToken } from '../../services/api';
 
 interface CollaborativeCodeEditorProps {
   projectId: string;
@@ -46,6 +46,11 @@ export const CollaborativeCodeEditor: React.FC<CollaborativeCodeEditorProps> = (
   const providerRef = useRef<WebsocketProvider | null>(null);
   const ydocRef = useRef<Y.Doc | null>(null);
   const decorationsRef = useRef<string[]>([]);
+  const onToggleBreakpointRef = useRef(onToggleBreakpoint);
+
+  useEffect(() => {
+    onToggleBreakpointRef.current = onToggleBreakpoint;
+  }, [onToggleBreakpoint]);
 
   const applyDecorations = () => {
     const editor = editorRef.current;
@@ -157,62 +162,82 @@ export const CollaborativeCodeEditor: React.FC<CollaborativeCodeEditorProps> = (
 
     editor.onMouseDown((e) => {
       if (
-        onToggleBreakpoint &&
+        onToggleBreakpointRef.current &&
         (e.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN ||
           e.target.type === monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS)
       ) {
         const line = e.target.position?.lineNumber;
-        if (line) onToggleBreakpoint(line);
+        if (line) onToggleBreakpointRef.current(line);
       }
     });
 
     if (enableYjs && model) {
-      const ydoc = new Y.Doc();
-      const ytext = ydoc.getText('monaco');
-      const roomName = `${projectId}:${fileId}`;
-      const provider = new WebsocketProvider(`${WS_BASE_URL}/ws/yjs`, roomName, ydoc);
+      let cancelled = false;
+      let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
-      onSyncStatusChange?.('connecting');
-      provider.on('status', (evt: { status: 'connected' | 'connecting' | 'disconnected' }) => {
-        onSyncStatusChange?.(evt.status);
+      getAccessToken().then((token) => {
+        if (cancelled) return;
+        const ydoc = new Y.Doc();
+        const ytext = ydoc.getText('monaco');
+        const roomName = `${projectId}:${fileId}`;
+        const provider = new WebsocketProvider(`${WS_BASE_URL}/ws/yjs`, roomName, ydoc, {
+          params: token ? { token } : {},
+        });
+
+        onSyncStatusChange?.('connecting');
+        provider.on('status', (evt: { status: 'connected' | 'connecting' | 'disconnected' }) => {
+          onSyncStatusChange?.(evt.status);
+        });
+
+        provider.awareness.setLocalStateField('user', {
+          name: userName,
+          color: userColor,
+          readOnly,
+        });
+
+        const seedIfEmpty = () => {
+          if (readOnly || !initialContent) return;
+          const states = Array.from(provider.awareness.getStates().values());
+          const peerSeeded = states.some((st: any) => st?.seeded === true);
+          if (ytext.length === 0 && !peerSeeded) {
+            provider.awareness.setLocalStateField('seeded', true);
+            ydoc.transact(() => {
+              if (ytext.length === 0) {
+                ytext.insert(0, initialContent);
+              }
+            });
+          }
+        };
+
+        provider.once('sync', (isSynced: boolean) => {
+          if (isSynced) seedIfEmpty();
+        });
+
+        // Fallback seed if server hasn't received peer sync within 450ms
+        fallbackTimer = setTimeout(() => {
+          if (!cancelled) seedIfEmpty();
+        }, 450);
+
+        const binding = new MonacoBinding(
+          ytext,
+          model,
+          new Set([editor]),
+          provider.awareness
+        );
+
+        ydocRef.current = ydoc;
+        providerRef.current = provider;
+        bindingRef.current = binding;
+
+        ytext.observe(() => {
+          onContentChange?.(ytext.toString());
+        });
       });
 
-      provider.awareness.setLocalStateField('user', {
-        name: userName,
-        color: userColor,
-      });
-
-      provider.once('sync', (isSynced: boolean) => {
-        if (isSynced && ytext.length === 0 && initialContent) {
-          ydoc.transact(() => {
-            ytext.insert(0, initialContent);
-          });
-        }
-      });
-
-      // Fallback seed if server hasn't sent sync within 450ms
-      setTimeout(() => {
-        if (ytext.length === 0 && initialContent) {
-          ydoc.transact(() => {
-            ytext.insert(0, initialContent);
-          });
-        }
-      }, 450);
-
-      const binding = new MonacoBinding(
-        ytext,
-        model,
-        new Set([editor]),
-        provider.awareness
-      );
-
-      ydocRef.current = ydoc;
-      providerRef.current = provider;
-      bindingRef.current = binding;
-
-      ytext.observe(() => {
-        onContentChange?.(ytext.toString());
-      });
+      return () => {
+        cancelled = true;
+        if (fallbackTimer) clearTimeout(fallbackTimer);
+      };
     } else if (model) {
       model.onDidChangeContent(() => {
         onContentChange?.(model.getValue());

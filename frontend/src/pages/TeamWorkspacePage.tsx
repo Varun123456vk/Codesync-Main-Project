@@ -615,6 +615,7 @@ export const TeamWorkspacePage: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <select
                     value={selectedMember.role}
+                    disabled={selectedMember.role === 'owner'}
                     onChange={(e) =>
                       handleChangeMemberRole(
                         selectedMember,
@@ -622,9 +623,11 @@ export const TeamWorkspacePage: React.FC = () => {
                       )
                     }
                     aria-label="Change member role"
-                    className="flex-1 px-3 py-2 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[12.5px] font-medium"
+                    className="flex-1 px-3 py-2 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[12.5px] font-medium disabled:opacity-60"
                   >
-                    <option value="owner">Role: Owner</option>
+                    {selectedMember.role === 'owner' && (
+                      <option value="owner">Role: Owner</option>
+                    )}
                     <option value="admin">Role: Admin</option>
                     <option value="editor">Role: Editor</option>
                     <option value="viewer">Role: Viewer</option>
@@ -717,8 +720,8 @@ export const TeamWorkspacePage: React.FC = () => {
               className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13px]"
             >
               <option value="editor">Editor (Read/Write &amp; Debug)</option>
+              <option value="admin">Admin (Manage Members)</option>
               <option value="viewer">Viewer (Read-Only)</option>
-              <option value="owner">Owner (Full Control)</option>
             </select>
           </div>
           <div className="flex justify-end gap-2.5 pt-2">

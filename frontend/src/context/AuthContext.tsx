@@ -15,6 +15,7 @@ interface AuthContextValue {
   clearGitHubProviderToken: () => void;
   loading: boolean;
   isAuthenticated: boolean;
+  authError: string | null;
   passwordRecoveryMode: boolean;
   clearPasswordRecovery: () => void;
   signIn: (email: string, password: string) => Promise<void>;
@@ -68,6 +69,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const [user, setUser] = useState<AppUser | null>(null);
   const [githubProviderToken, setGithubProviderToken] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
   const syncedProviderTokensRef = useRef<Set<string>>(new Set());
 
@@ -87,12 +89,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const syncBackendProfile = async (activeSession: Session | null) => {
     if (!activeSession?.user) {
       setUser(null);
+      setAuthError(null);
       return;
     }
     try {
       const profile = await authApi.me();
       setUser(profile);
-    } catch {
+      setAuthError(null);
+    } catch (err: any) {
+      const statusCode = err?.response?.status;
+      if (statusCode === 409) {
+        setAuthError(
+          err?.response?.data?.detail ||
+            'An account with this email already exists under another sign-in provider.'
+        );
+        setUser(null);
+        await authService.signOut().catch(() => null);
+        return;
+      }
       setUser(buildFallbackProfile(activeSession.user));
     }
     await captureAndSyncGitHub(activeSession);
@@ -121,8 +135,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       return;
     }
 
-    refreshUser();
-
+    let initialHandled = false;
     const unsubscribe = authService.listenToAuthChanges(
       async (event, nextSession) => {
         setSession(nextSession);
@@ -144,13 +157,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
           event === 'TOKEN_REFRESHED' ||
           event === 'USER_UPDATED'
         ) {
+          initialHandled = true;
           await syncBackendProfile(nextSession);
           setLoading(false);
         }
       }
     );
 
+    const fallbackTimer = setTimeout(() => {
+      if (!initialHandled) {
+        refreshUser();
+      }
+    }, 300);
+
     return () => {
+      clearTimeout(fallbackTimer);
       unsubscribe();
     };
   }, []);
@@ -212,6 +233,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         clearGitHubProviderToken: () => setGithubProviderToken(null),
         loading,
         isAuthenticated: Boolean(session?.access_token && user),
+        authError,
         passwordRecoveryMode,
         clearPasswordRecovery: () => setPasswordRecoveryMode(false),
         signIn,

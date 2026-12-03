@@ -16,8 +16,9 @@ pyjwt[crypto]>=2.10.0
 cryptography>=44.0.0
 python-multipart==0.0.20
 
-# WebSocket
+# WebSocket & CRDT
 websockets==15.0.1
+pycrdt==0.14.13
 
 # Debugging & Process Management
 debugpy==1.8.14

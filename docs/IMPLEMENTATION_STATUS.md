@@ -1,0 +1,51 @@
+# CodeSync — Implementation Status
+
+## Stack Summary
+- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4 (Terra palette), Monaco Editor (`@monaco-editor/react`), Yjs (`yjs`, `y-monaco`), Lucide Icons (`lucide-react`)
+- **Backend**: FastAPI, SQLAlchemy, PostgreSQL 17, WebSockets (`websockets==15.0.1`), HTTPX (`httpx==0.28.1`), Supabase JWKS/JWT Authentication
+- **Sandbox Execution & Debugging**: Docker container runner (`codesync-node-sandbox:latest`), Node.js Inspector + Chrome DevTools Protocol (CDP)
+
+---
+
+## Completed Phases
+
+### Phase 1–4: Foundation, Collaboration, GitHub & Execution Sandbox
+- **Authentication & Dashboard**: Supabase email/password authentication and OAuth, strict JWT-derived `owner_id`, user-isolated project listing (`My Projects`, `Shared With Me`, `Recent Projects`), empty dashboard state (`No projects yet`), and GitHub repository sync/import.
+- **Real-Time IDE & Collaboration**: Project file tree (`ProjectFile`), Monaco editor bound to Yjs CRDT documents over `/ws/yjs/{project_id}/{file_id}`, project presence/cursor/active-file sync over `/ws/projects/{project_id}`, team invitations, and project settings.
+- **Docker Execution Sandbox (`backend/app/execution/`)**: Hardened Docker Node.js execution (`--network=none`, `--user=10001:10001`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--read-only`, `--memory=128m`, `--cpus=0.5`, `--pids-limit=64`, `/workspace:ro`) triggered over WebSocket `run_code` and streamed to the IDE `Console`.
+- **Legacy Python Debugger**: Isolated `bdb` step debugger in `backend/app/api/routes/debug.py` (`DebugWorkspacePage.tsx`).
+
+### Phase 6: Collaborative Debugging Layer (Completed)
+- **Backend CDP & Docker Debug Service (`codesync/backend/app/debugging/`)**:
+  - `schemas.py`: Pydantic command and state schemas (`BreakpointInput`, `StartDebugCommand`, `BreakpointCommand`, `SelectStackFrameCommand`, `DebugVariableNode`, `DebugCallFrame`, `DebugBreakpointState`, `DebugSessionStatePayload`).
+  - `cdp_client.py`: Async CDP client (`NodeCDPClient`) built on `websockets` handling `Debugger.enable`, `Runtime.enable`, `Runtime.runIfWaitingForDebugger`, `Debugger.setBreakpointByUrl` / `removeBreakpoint`, `Debugger.resume` / `pause` / `stepOver` / `stepInto` / `stepOut`, and recursive `Runtime.getProperties` variable extraction (`max_depth=2`) for objects/arrays/primitives.
+  - `docker_debug_manager.py`: `DockerDebugManager`, `build_docker_debug_command`, `normalize_container_url_to_rel_path`, `build_cdp_url_regex` managing hardened sandboxed containers (`node --inspect-brk=0.0.0.0:9229` bound to `127.0.0.1:<port>:9229`), container stdout/stderr streaming, breakpoint synchronization (1-based UI <-> 0-based CDP), stack frame variable inspection, owner-only session control checks, and automatic teardown on stop or owner disconnect.
+- **Backend WebSocket & Presence Integration**:
+  - `backend/app/services/collab_manager.py`: Tracks `project_socket_users` per project WebSocket room so owner disconnect only tears down the debug session when the owner's last active socket closes.
+  - `backend/app/api/routes/ws.py`: Handles `start-debug`, `stop-debug`, `continue`, `pause`, `step-over`, `step-into`, `step-out`, `set-breakpoint`, `remove-breakpoint`, `select-stack-frame`; emits `debug-started`, `debug-stopped`, `debug-paused`, `debug-resumed`, `breakpoint-updated`, `variables-updated`, `call-stack-updated`, `debug-console-output`, `debug-error`, and `debug-session-status`.
+- **Frontend Collaborative Debugging UI**:
+  - `codesync/frontend/src/types/index.ts`: Added CDP state types (`CdpVariableNode`, `CdpCallFrame`, `CdpBreakpoint`, `CdpDebugStatus`, `CdpDebugSessionState`, `CdpDebugConsoleEntry`).
+  - `codesync/frontend/src/components/ide/VariablesPanel.tsx`: Expandable tree inspector displaying variable name, type badge, value, and nested object/array children.
+  - `codesync/frontend/src/components/ide/CallStackPanel.tsx`: Interactive call stack frame list (`function_name`, `file_path:line`) with owner-only selection gating.
+  - `codesync/frontend/src/components/ide/CollaborativeCodeEditor.tsx`: Gutter click handler for breakpoints using `onToggleBreakpointRef` plus active paused execution line highlight.
+  - `codesync/frontend/src/pages/IdePage.tsx`: Integrated toolbar controls (`Start Debugging`, `Continue`, `Pause`, `Step Over`, `Step Into`, `Step Out`, `Stop`), `Collaborators` | `Debugger` right sidebar tabs, read-only collaborator observer banner, separate `Console` (Run) vs `Debug Console` + `Problems` bottom panel tabs, and bidirectional breakpoint syncing.
+
+### Phase 7: Code-Change Awareness During Debugging (Completed)
+- **Server-Side Yjs Tracking & Targeted Delivery (`codesync/backend/app/services/collab_manager.py`, `ws.py`)**:
+  - Added `pycrdt==0.14.13` to maintain live server-side `pycrdt.Doc` (`Text('monaco')`) state from Yjs sync/update frames on `/ws/yjs/{room_id}` while preserving raw Yjs peer relay.
+  - Added `send_to_project_user` and `exclude_user_id` support in `CollaborationManager` so private `code-changed` and `debug-session-stale` notifications target only the debugging session owner (`owner_user_id`), while collaborators still see general session status.
+- **Source Version Snapshot, Debounced Change Detection & Actions (`docker_debug_manager.py`, `schemas.py`, `files.py`)**:
+  - Captures SHA-256 hashes (`compute_sha256`) and source contents per `file_id` + relative `file_path` when a debug session starts or restarts.
+  - Debounces incoming Yjs / REST file updates per `(session_id, file_id)` by ~500 ms (`debounce_seconds=0.5`), ignores unchanged hashes, emits `code-changed` + `debug-session-stale` (including affected file, editor identity, timestamp, and `difflib` changed line range) on divergence, and clears stale state with `debug-session-fresh` when reverted to the captured hash.
+  - Added authenticated WebSocket handlers for `restart-debug` (owner-only, validates Docker/bundle before stopping existing session, clears stale warning only after successful restart, emits `debug-session-restarted`), `refresh-source-view` (`source-view-refreshed` without restarting or clearing stale state), and `dismiss-code-change-notification`.
+- **Frontend Banner & Debugger Status UI (`CodeChangeBanner.tsx`, `IdePage.tsx`, `types/index.ts`)**:
+  - Added non-blocking Terra-styled `CodeChangeBanner` displaying `"Code changed since this debug session started. Execution state may belong to an older version."`, affected file name, modifier identity, changed line range, `Stale` badge, and **Restart Debugging**, **Refresh View** (preserves unsaved `dirtyFileIds` edits), and **Dismiss** buttons.
+  - Updated Debugger sidebar status indicator to show `Stale` (`amber`) cleanly alongside `Running` / `Paused` / `Stopped`.
+
+---
+
+## Verification & Environment Status
+- **Backend Automated Test Suite** (`.\venv\Scripts\pytest.exe -v` in `codesync/backend`): `14 passed, 2 skipped, 1 warning in 58.98s` (`test_phase7_code_change_awareness.py`: 1 passed covering all 9 scenarios via mocked Docker/CDP + real `pycrdt` WebSockets; `test_collaborative_debug_cdp.py`: 2 passed, 1 skipped live Docker; `test_execution_sandbox.py`: 3 passed, 1 skipped live Docker).
+- **Frontend Verification**: `npm.cmd run lint` (`0 errors`, `25 warnings` across 31 files, 629ms) and `npm.cmd run build` (`tsc -b && vite build`, 2842 modules, built in 4.98s).
+- **Live Services Verified Running**: PostgreSQL 17 (`127.0.0.1:5432`), FastAPI backend (`http://127.0.0.1:8000/health` -> `200`), Vite frontend (`http://localhost:5173/login` -> `200`).
+- **Environment Limitation**: Docker CLI / Docker Engine is not installed on the current Windows host, so live Docker container debugging sessions (and interactive 2-browser live debugging verification on `http://localhost:5173`) remain blocked by host Docker unavailability until Docker Desktop is installed and `codesync-node-sandbox:latest` is built.

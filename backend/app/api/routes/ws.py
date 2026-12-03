@@ -1,15 +1,28 @@
 """
 WebSocket routes for Yjs CRDT synchronization, awareness, and real-time project events.
+All WebSocket endpoints verify the Supabase JWT and enforce project membership/roles.
 """
 from uuid import UUID
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Query
+from pydantic import ValidationError
+from sqlalchemy import select
 
+from app.api.deps import verify_project_access
 from app.core.supabase_auth import verify_supabase_token, provision_or_sync_user
 from app.db.database import AsyncSessionLocal
-from app.models.file import ProjectFile, FileSnapshot
+from app.debugging.docker_debug_manager import docker_debug_manager
+from app.debugging.schemas import (
+    BreakpointCommand,
+    DismissCodeChangeCommand,
+    RefreshSourceViewCommand,
+    RestartDebugCommand,
+    SelectStackFrameCommand,
+    StartDebugCommand,
+)
+from app.models.file import ProjectFile, FileSnapshot, compute_sha256
 from app.models.revision import YjsDocumentState
+from app.models.user import MemberRole, ProjectMember
 from app.services.collab_manager import collab_manager
-from sqlalchemy import select
 
 router = APIRouter(tags=["WebSocket Collaboration"])
 
@@ -27,38 +40,97 @@ def _initials(name: str) -> str:
 async def yjs_document_ws(
     websocket: WebSocket,
     room_id: str,
+    token: str = Query(default=""),
 ):
-    """Yjs WebSocket transport endpoint compatible with `y-websocket`."""
-    parts = room_id.split(":")
-    project_uuid = None
-    file_uuid = None
-    if len(parts) >= 2:
-        try:
-            project_uuid = UUID(parts[0])
-            file_uuid = UUID(parts[1])
-        except ValueError:
-            project_uuid = None
-            file_uuid = None
+    """Authenticated Yjs WebSocket transport endpoint enforcing project role permissions."""
+    if not token:
+        await websocket.close(code=4401)
+        return
 
-    if file_uuid:
+    parts = room_id.split(":")
+    if len(parts) < 2:
+        await websocket.close(code=4403)
+        return
+    try:
+        project_uuid = UUID(parts[0])
+        file_uuid = UUID(parts[1])
+    except ValueError:
+        await websocket.close(code=4403)
+        return
+
+    can_edit = False
+    file_path_str = ""
+    yjs_user_id = ""
+    yjs_user_name = "Collaborator"
+    try:
+        identity = await verify_supabase_token(token)
         async with AsyncSessionLocal() as db:
-            res = await db.execute(select(YjsDocumentState).where(YjsDocumentState.file_id == file_uuid))
-            doc_state = res.scalar_one_or_none()
+            user = await provision_or_sync_user(identity, db)
+            yjs_user_id = str(user.id)
+            yjs_user_name = user.full_name or user.username or "Collaborator"
+            project = await verify_project_access(project_uuid, user, db, MemberRole.VIEWER)
+            file_res = await db.execute(
+                select(ProjectFile).where(
+                    ProjectFile.id == file_uuid,
+                    ProjectFile.project_id == project_uuid,
+                )
+            )
+            pf = file_res.scalar_one_or_none()
+            if not pf:
+                await websocket.close(code=4404)
+                return
+            file_path_str = pf.path
+
+            if project.owner_id == user.id:
+                can_edit = True
+            else:
+                mem_res = await db.execute(
+                    select(ProjectMember).where(
+                        ProjectMember.project_id == project_uuid,
+                        ProjectMember.user_id == user.id,
+                    )
+                )
+                mem = mem_res.scalar_one_or_none()
+                can_edit = bool(mem and mem.role != MemberRole.VIEWER)
+
+            doc_res = await db.execute(
+                select(YjsDocumentState).where(YjsDocumentState.file_id == file_uuid)
+            )
+            doc_state = doc_res.scalar_one_or_none()
             if doc_state and doc_state.snapshot_b64:
                 collab_manager.restore_snapshot_b64(room_id, doc_state.snapshot_b64)
+    except HTTPException as exc:
+        await websocket.close(code=4401 if exc.status_code == 401 else 4403)
+        return
+    except Exception:
+        await websocket.close(code=4403)
+        return
 
     await collab_manager.connect_doc(room_id, websocket)
     try:
         while True:
             payload = await websocket.receive_bytes()
-            await collab_manager.broadcast_doc_bytes(room_id, websocket, payload)
+            updated_text = await collab_manager.broadcast_doc_bytes(
+                room_id, websocket, payload, can_edit=can_edit
+            )
+            if updated_text is not None:
+                await docker_debug_manager.on_source_document_updated(
+                    project_id=str(project_uuid),
+                    file_id=str(file_uuid),
+                    file_path=file_path_str,
+                    new_content=updated_text,
+                    editor_user_id=yjs_user_id,
+                    editor_name=yjs_user_name,
+                )
     except WebSocketDisconnect:
         await collab_manager.disconnect_doc(room_id, websocket)
-        if project_uuid and file_uuid:
+        if can_edit:
             snapshot_b64 = collab_manager.get_snapshot_b64(room_id)
             if snapshot_b64:
                 async with AsyncSessionLocal() as db:
-                    res = await db.execute(select(YjsDocumentState).where(YjsDocumentState.file_id == file_uuid))
+                    res = await db.execute(
+                        select(YjsDocumentState).where(YjsDocumentState.file_id == file_uuid)
+                    )
                     doc_state = res.scalar_one_or_none()
                     if doc_state:
                         doc_state.snapshot_b64 = snapshot_b64
@@ -70,7 +142,9 @@ async def yjs_document_ws(
                                 snapshot_b64=snapshot_b64,
                             )
                         )
-                    pf_res = await db.execute(select(ProjectFile).where(ProjectFile.id == file_uuid))
+                    pf_res = await db.execute(
+                        select(ProjectFile).where(ProjectFile.id == file_uuid)
+                    )
                     pf = pf_res.scalar_one_or_none()
                     if pf:
                         db.add(
@@ -91,41 +165,76 @@ async def project_events_ws(
     project_id: str,
     token: str = Query(default=""),
 ):
-    """Project-level WebSocket verifying Supabase JWT for collaborator presence and revision alerts."""
-    user_info = {
-        "user_id": "anonymous",
-        "name": "Collaborator",
-        "initials": "CO",
-        "active_file": "src/app.py",
-        "color": PRESENCE_COLORS[0],
-    }
+    """Project-level WebSocket verifying Supabase JWT and membership for presence & revision alerts."""
+    if not token:
+        await websocket.close(code=4401)
+        return
 
-    user_uuid = None
-    if token:
-        try:
-            identity = await verify_supabase_token(token)
-            async with AsyncSessionLocal() as db:
-                u = await provision_or_sync_user(identity, db)
-                user_uuid = u.id
-                display = u.full_name or u.username
-                color = PRESENCE_COLORS[hash(str(u.id)) % len(PRESENCE_COLORS)]
-                user_info = {
-                    "user_id": str(u.id),
-                    "name": display,
-                    "initials": _initials(display),
-                    "active_file": "src/app.py",
-                    "color": color,
-                }
-        except Exception:
-            await websocket.close(code=4401)
-            return
+    try:
+        project_uuid = UUID(project_id)
+    except ValueError:
+        await websocket.close(code=4403)
+        return
+
+    can_edit_project = False
+    try:
+        identity = await verify_supabase_token(token)
+        async with AsyncSessionLocal() as db:
+            u = await provision_or_sync_user(identity, db)
+            proj = await verify_project_access(project_uuid, u, db, MemberRole.VIEWER)
+            if proj.owner_id == u.id:
+                can_edit_project = True
+            else:
+                m_res = await db.execute(
+                    select(ProjectMember).where(
+                        ProjectMember.project_id == project_uuid,
+                        ProjectMember.user_id == u.id,
+                    )
+                )
+                mem = m_res.scalar_one_or_none()
+                can_edit_project = bool(mem and mem.role != MemberRole.VIEWER)
+            user_uuid = u.id
+            display = u.full_name or u.username
+            color = PRESENCE_COLORS[hash(str(u.id)) % len(PRESENCE_COLORS)]
+            user_info = {
+                "user_id": str(u.id),
+                "name": display,
+                "initials": _initials(display),
+                "active_file": "",
+                "color": color,
+            }
+    except HTTPException as exc:
+        await websocket.close(code=4401 if exc.status_code == 401 else 4403)
+        return
+    except Exception:
+        await websocket.close(code=4403)
+        return
 
     await collab_manager.connect_project(project_id, websocket, user_info)
+    # Send current collaborative debug session snapshot to newly connected client
+    try:
+        cur_sess = docker_debug_manager.get_session(project_id)
+        is_owner = bool(cur_sess and cur_sess.owner_user_id == str(user_uuid))
+        await websocket.send_json(
+            {
+                "type": "debug-session-status",
+                **docker_debug_manager.serialize_session_state(
+                    project_id, cur_sess, include_private=is_owner
+                ),
+            }
+        )
+    except Exception:
+        pass
+
     try:
         while True:
             data = await websocket.receive_json()
-            if data.get("type") == "active_file":
-                user_info["active_file"] = data.get("file_path", "")
+            if not isinstance(data, dict):
+                continue
+            msg_type = str(data.get("type") or "")
+
+            if msg_type == "active_file":
+                user_info["active_file"] = str(data.get("file_path", ""))[:500]
                 await collab_manager.broadcast_project_event(
                     project_id,
                     {
@@ -133,5 +242,240 @@ async def project_events_ws(
                         "collaborators": list(collab_manager.project_presence.get(project_id, {}).values()),
                     },
                 )
+                continue
+
+            if msg_type == "start-debug":
+                if not can_edit_project:
+                    await websocket.send_json(
+                        {
+                            "type": "debug-error",
+                            "project_id": project_id,
+                            "message": "Permission denied: viewers cannot start debug sessions.",
+                        }
+                    )
+                    continue
+                try:
+                    cmd = StartDebugCommand.model_validate(data)
+                except ValidationError as exc:
+                    await websocket.send_json(
+                        {
+                            "type": "debug-error",
+                            "project_id": project_id,
+                            "message": f"Invalid start-debug payload: {exc.errors()[0].get('msg', 'invalid input')}",
+                        }
+                    )
+                    continue
+
+                async with AsyncSessionLocal() as db:
+                    try:
+                        await verify_project_access(project_uuid, u, db, MemberRole.EDITOR)
+                    except HTTPException as exc:
+                        await websocket.send_json(
+                            {
+                                "type": "debug-error",
+                                "project_id": project_id,
+                                "message": str(exc.detail),
+                            }
+                        )
+                        continue
+                    f_res = await db.execute(
+                        select(ProjectFile).where(ProjectFile.project_id == project_uuid)
+                    )
+                    proj_records = f_res.scalars().all()
+                    proj_files = []
+                    file_records = []
+                    for f in proj_records:
+                        room = f"{project_id}:{f.id}"
+                        live_text = collab_manager.get_doc_text(room)
+                        effective_content = live_text if live_text is not None else f.content
+                        proj_files.append((f.path, effective_content))
+                        file_records.append((str(f.id), f.path, effective_content))
+
+                await docker_debug_manager.start_session(
+                    project_id=project_id,
+                    owner_user_id=str(user_uuid),
+                    owner_name=user_info["name"],
+                    files=proj_files,
+                    entry_file=cmd.entry_file,
+                    initial_breakpoints=[(b.file_path, b.line) for b in cmd.breakpoints],
+                    requester_ws=websocket,
+                    file_records=file_records,
+                )
+                continue
+
+            if msg_type == "restart-debug":
+                if not can_edit_project:
+                    await websocket.send_json(
+                        {
+                            "type": "debug-error",
+                            "project_id": project_id,
+                            "message": "Permission denied: viewers cannot restart debug sessions.",
+                        }
+                    )
+                    continue
+                try:
+                    rcmd = RestartDebugCommand.model_validate(data)
+                except ValidationError as exc:
+                    await websocket.send_json(
+                        {
+                            "type": "debug-error",
+                            "project_id": project_id,
+                            "message": f"Invalid restart-debug payload: {exc.errors()[0].get('msg', 'invalid input')}",
+                        }
+                    )
+                    continue
+
+                async with AsyncSessionLocal() as db:
+                    try:
+                        await verify_project_access(project_uuid, u, db, MemberRole.EDITOR)
+                    except HTTPException as exc:
+                        await websocket.send_json(
+                            {
+                                "type": "debug-error",
+                                "project_id": project_id,
+                                "message": str(exc.detail),
+                            }
+                        )
+                        continue
+                    f_res = await db.execute(
+                        select(ProjectFile).where(ProjectFile.project_id == project_uuid)
+                    )
+                    proj_records = f_res.scalars().all()
+                    proj_files = []
+                    file_records = []
+                    for f in proj_records:
+                        room = f"{project_id}:{f.id}"
+                        live_text = collab_manager.get_doc_text(room)
+                        effective_content = live_text if live_text is not None else f.content
+                        proj_files.append((f.path, effective_content))
+                        file_records.append((str(f.id), f.path, effective_content))
+
+                await docker_debug_manager.restart_session(
+                    project_id=project_id,
+                    actor_user_id=str(user_uuid),
+                    actor_name=user_info["name"],
+                    files=proj_files,
+                    file_records=file_records,
+                    entry_file=rcmd.entry_file,
+                    breakpoints=[(b.file_path, b.line) for b in rcmd.breakpoints],
+                    requester_ws=websocket,
+                )
+                continue
+
+            if msg_type == "refresh-source-view":
+                try:
+                    RefreshSourceViewCommand.model_validate(data)
+                except ValidationError:
+                    pass
+                async with AsyncSessionLocal() as db:
+                    f_res = await db.execute(
+                        select(ProjectFile).where(ProjectFile.project_id == project_uuid)
+                    )
+                    latest_files = []
+                    for f in f_res.scalars().all():
+                        room = f"{project_id}:{f.id}"
+                        live_text = collab_manager.get_doc_text(room)
+                        effective_content = live_text if live_text is not None else f.content
+                        latest_files.append(
+                            {
+                                "file_id": str(f.id),
+                                "file_path": f.path,
+                                "content": effective_content,
+                                "content_hash": compute_sha256(effective_content),
+                                "revision": f.revision,
+                            }
+                        )
+                await docker_debug_manager.refresh_source_view(
+                    project_id=project_id,
+                    actor_user_id=str(user_uuid),
+                    latest_files=latest_files,
+                    requester_ws=websocket,
+                )
+                continue
+
+            if msg_type == "dismiss-code-change-notification":
+                try:
+                    DismissCodeChangeCommand.model_validate(data)
+                except ValidationError:
+                    pass
+                await docker_debug_manager.dismiss_notification(
+                    project_id=project_id,
+                    actor_user_id=str(user_uuid),
+                    requester_ws=websocket,
+                )
+                continue
+
+            if msg_type in (
+                "stop-debug",
+                "continue",
+                "pause",
+                "step-over",
+                "step-into",
+                "step-out",
+            ):
+                await docker_debug_manager.handle_control(
+                    project_id=project_id,
+                    actor_user_id=str(user_uuid),
+                    command=msg_type,
+                    requester_ws=websocket,
+                )
+                continue
+
+            if msg_type in ("set-breakpoint", "remove-breakpoint"):
+                try:
+                    bp_cmd = BreakpointCommand.model_validate(data)
+                except ValidationError as exc:
+                    await websocket.send_json(
+                        {
+                            "type": "debug-error",
+                            "project_id": project_id,
+                            "message": f"Invalid breakpoint payload: {exc.errors()[0].get('msg', 'invalid input')}",
+                        }
+                    )
+                    continue
+                if msg_type == "set-breakpoint":
+                    await docker_debug_manager.set_breakpoint(
+                        project_id=project_id,
+                        actor_user_id=str(user_uuid),
+                        file_path=bp_cmd.file_path,
+                        line=bp_cmd.line,
+                        requester_ws=websocket,
+                    )
+                else:
+                    await docker_debug_manager.remove_breakpoint(
+                        project_id=project_id,
+                        actor_user_id=str(user_uuid),
+                        file_path=bp_cmd.file_path,
+                        line=bp_cmd.line,
+                        requester_ws=websocket,
+                    )
+                continue
+
+            if msg_type == "select-stack-frame":
+                try:
+                    sf_cmd = SelectStackFrameCommand.model_validate(data)
+                except ValidationError as exc:
+                    await websocket.send_json(
+                        {
+                            "type": "debug-error",
+                            "project_id": project_id,
+                            "message": f"Invalid select-stack-frame payload: {exc.errors()[0].get('msg', 'invalid input')}",
+                        }
+                    )
+                    continue
+                await docker_debug_manager.select_stack_frame(
+                    project_id=project_id,
+                    actor_user_id=str(user_uuid),
+                    frame_id=sf_cmd.frame_id,
+                    frame_index=sf_cmd.frame_index,
+                    requester_ws=websocket,
+                )
+                continue
     except WebSocketDisconnect:
-        await collab_manager.disconnect_project(project_id, websocket, user_uuid or user_info["user_id"])
+        still_connected = await collab_manager.disconnect_project(
+            project_id, websocket, user_uuid
+        )
+        if not still_connected:
+            await docker_debug_manager.handle_owner_disconnect(
+                project_id, str(user_uuid)
+            )

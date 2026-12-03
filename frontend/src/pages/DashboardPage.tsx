@@ -39,6 +39,7 @@ import { GitHubRepositoriesSection } from '../components/github/GitHubRepositori
 import {
   Avatar,
   AvatarGroup,
+  Modal,
   PrimaryButton,
   SearchInput,
   SecondaryButton,
@@ -105,6 +106,11 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [createOpen, setCreateOpen] = useState<boolean>(openCreateByDefault);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [editingProject, setEditingProject] = useState<Project | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [editVisibility, setEditVisibility] = useState<'private' | 'shared'>('private');
+  const [editSaving, setEditSaving] = useState(false);
 
   // GitHub integration state
   const [ghConnection, setGhConnection] = useState<GitHubConnectionStatus>({
@@ -225,6 +231,10 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
         p.owner_supabase_user_id === user.supabase_user_id
     );
 
+  const [recentCutoffMs] = useState<number>(
+    () => Date.now() - 7 * 24 * 60 * 60 * 1000
+  );
+
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return projects
@@ -232,6 +242,10 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
         if (navFilter === 'mine' && !isOwnedProject(p)) return false;
         if (navFilter === 'shared' && isOwnedProject(p) && p.visibility !== 'shared') {
           return false;
+        }
+        if (navFilter === 'recent') {
+          const ts = new Date(p.updated_at).getTime();
+          if (ts < recentCutoffMs) return false;
         }
         if (statusFilter === 'active' && p.status !== 'active') return false;
         if (statusFilter === 'archived' && p.status !== 'archived') return false;
@@ -401,6 +415,31 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
     const nextStatus = p.status === 'active' ? 'archived' : 'active';
     const updated = await projectsApi.update(p.id, { status: nextStatus });
     setProjects((prev) => prev.map((x) => (x.id === p.id ? updated : x)));
+  };
+
+  const handleOpenEditProject = (p: Project) => {
+    setOpenMenuId(null);
+    setEditingProject(p);
+    setEditName(p.name);
+    setEditDesc(p.description || '');
+    setEditVisibility(p.visibility);
+  };
+
+  const handleSaveEditProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProject || !editName.trim()) return;
+    setEditSaving(true);
+    try {
+      const updated = await projectsApi.update(editingProject.id, {
+        name: editName.trim(),
+        description: editDesc.trim(),
+        visibility: editVisibility,
+      });
+      setProjects((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      setEditingProject(null);
+    } finally {
+      setEditSaving(false);
+    }
   };
 
   const handleDeleteProject = async (p: Project) => {
@@ -723,6 +762,13 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                             </button>
                             <button
                               type="button"
+                              onClick={() => handleOpenEditProject(project)}
+                              className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[12.5px] hover:bg-[#F5F1EA] cursor-pointer"
+                            >
+                              <FolderCode size={14} /> Edit Details
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleToggleArchive(project)}
                               className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[12.5px] hover:bg-[#F5F1EA] cursor-pointer"
                             >
@@ -921,6 +967,62 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
         onConfirm={handleConfirmGitHubConnect}
         busy={ghConnecting}
       />
+
+      <Modal
+        open={Boolean(editingProject)}
+        onClose={() => setEditingProject(null)}
+        title="Edit Project Details"
+        subtitle="Update workspace metadata and visibility."
+        maxWidthClass="max-w-[460px]"
+      >
+        <form onSubmit={handleSaveEditProject} className="p-6 space-y-4">
+          <div>
+            <label className="block text-[12.5px] font-medium mb-1.5">
+              Project Name
+            </label>
+            <input
+              type="text"
+              required
+              maxLength={100}
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13.5px] focus:outline-none focus:border-[#4A7C59]"
+            />
+          </div>
+          <div>
+            <label className="block text-[12.5px] font-medium mb-1.5">
+              Description
+            </label>
+            <textarea
+              rows={3}
+              value={editDesc}
+              onChange={(e) => setEditDesc(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13px] focus:outline-none focus:border-[#4A7C59] resize-none"
+            />
+          </div>
+          <div>
+            <label className="block text-[12.5px] font-medium mb-1.5">
+              Visibility
+            </label>
+            <select
+              value={editVisibility}
+              onChange={(e) => setEditVisibility(e.target.value as 'private' | 'shared')}
+              className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13px]"
+            >
+              <option value="private">Private</option>
+              <option value="shared">Shared</option>
+            </select>
+          </div>
+          <div className="flex justify-end gap-2.5 pt-2">
+            <SecondaryButton type="button" onClick={() => setEditingProject(null)}>
+              Cancel
+            </SecondaryButton>
+            <PrimaryButton type="submit" disabled={editSaving}>
+              {editSaving ? 'Saving...' : 'Save Changes'}
+            </PrimaryButton>
+          </div>
+        </form>
+      </Modal>
     </WorkspaceShell>
   );
 };

@@ -20,7 +20,7 @@ import { GitHubConnectModal } from '../components/github/GitHubConnectModal';
 import { Modal, PrimaryButton, SecondaryButton } from '../components/common/TerraUI';
 
 export const LoginPage: React.FC = () => {
-  const { signIn, signInWithGoogle, signInWithGitHub } = useAuth();
+  const { signIn, signInWithGoogle, signInWithGitHub, authError } = useAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
@@ -249,9 +249,9 @@ export const LoginPage: React.FC = () => {
                 </div>
               )}
 
-              {error && (
+              {(error || authError) && (
                 <div className="mt-4 p-3 rounded-[10px] bg-[#FDECEB] border border-[#F4C7C3] text-[12.5px] text-[#B33A34]">
-                  {error}
+                  {error || authError}
                 </div>
               )}
 

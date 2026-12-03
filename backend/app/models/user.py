@@ -6,7 +6,7 @@ No password hashes are stored in the CodeSync application database.
 import uuid
 import enum
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, DateTime, ForeignKey, Enum as SQLEnum
+from sqlalchemy import Column, String, DateTime, ForeignKey, Enum as SQLEnum, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -59,6 +59,10 @@ class ProjectMember(Base):
         nullable=False,
     )
     joined_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "user_id", name="uq_project_member_user"),
+    )
 
     project = relationship("Project", back_populates="members")
     user = relationship("User", back_populates="memberships")

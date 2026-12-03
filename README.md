@@ -45,7 +45,7 @@ python -m venv venv
 # Apply database migrations
 .\venv\Scripts\alembic.exe upgrade head
 
-# Seed initial workspace data (demo user: varun@example.com / CodeSync123!)
+# Verify database schema (no predefined demo projects or users are seeded)
 .\venv\Scripts\python.exe seed.py
 
 # Start FastAPI backend & WebSocket server

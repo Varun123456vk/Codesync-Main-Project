@@ -167,10 +167,11 @@ async def verify_github_user(
     _raise_for_github_error(resp, "verifying GitHub account")
     gh_user = resp.json()
 
+    header_names = {k.lower() for k in resp.headers.keys()}
     scopes_raw = resp.headers.get("X-OAuth-Scopes") or resp.headers.get("x-oauth-scopes") or ""
     scopes = [s.strip() for s in scopes_raw.split(",") if s.strip()]
-    # GitHub OAuth `repo` grants private repo access; fine-grained/App tokens may omit X-OAuth-Scopes
-    private_repo_access = ("repo" in scopes) or (scopes_raw == "" and "public_repo" not in scopes)
+    # GitHub OAuth `repo` grants private repo access; fine-grained/App tokens omit X-OAuth-Scopes entirely
+    private_repo_access = ("repo" in scopes) or ("x-oauth-scopes" not in header_names)
     return gh_user, scopes, private_repo_access
 
 

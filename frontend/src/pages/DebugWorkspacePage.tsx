@@ -56,7 +56,7 @@ export const DebugWorkspacePage: React.FC = () => {
   const [breakpoints, setBreakpoints] = useState<number[]>([9]);
   const [inspectorTab, setInspectorTab] = useState<'variables' | 'watch' | 'stack' | 'breakpoints'>('variables');
   const [consoleTab, setConsoleTab] = useState<'console' | 'terminal' | 'output' | 'problems'>('console');
-  const [watchExprs, setWatchExprs] = useState<string[]>(['len(products)', 'products[0]["price"]']);
+  const [watchExprs, setWatchExprs] = useState<string[]>([]);
   const [newWatch, setNewWatch] = useState('');
   const [evalInput, setEvalInput] = useState('');
   const [busyAction, setBusyAction] = useState(false);
@@ -120,8 +120,12 @@ export const DebugWorkspacePage: React.FC = () => {
           const msg = JSON.parse(evt.data);
           if (msg.type === 'revision_updated' && session) {
             setBannerDismissed(false);
-            const chk = await debugApi.revisionStatus(session.id);
+            const [chk, latestFiles] = await Promise.all([
+              debugApi.revisionStatus(session.id),
+              filesApi.list(projectId),
+            ]);
             setRevCheck(chk);
+            setFiles(latestFiles);
           }
         } catch {
           // ignore
@@ -180,8 +184,12 @@ export const DebugWorkspacePage: React.FC = () => {
     try {
       const updated = await fn(session.id);
       setSession(updated);
-      const chk = await debugApi.revisionStatus(updated.id);
+      const [chk, latestFiles] = await Promise.all([
+        debugApi.revisionStatus(updated.id),
+        filesApi.list(projectId),
+      ]);
       setRevCheck(chk);
+      setFiles(latestFiles);
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.detail || 'Debug command failed.');
     } finally {
@@ -545,7 +553,14 @@ export const DebugWorkspacePage: React.FC = () => {
                 { id: 'console' as const, label: 'Debug Console' },
                 { id: 'terminal' as const, label: 'Terminal' },
                 { id: 'output' as const, label: 'Output' },
-                { id: 'problems' as const, label: 'Problems (0)' },
+                {
+                  id: 'problems' as const,
+                  label: `Problems (${
+                    (session?.output || '')
+                      .split('\n')
+                      .filter((l) => l.includes('[ERROR]') || l.includes('[EVAL ERROR]')).length
+                  })`,
+                },
               ].map((t) => (
                 <button
                   key={t.id}
@@ -564,12 +579,32 @@ export const DebugWorkspacePage: React.FC = () => {
             </div>
 
             <div className="flex-1 px-3 py-2 overflow-y-auto font-mono-code text-[12px] text-[#242821] space-y-1">
-              {session?.output ? (
-                session.output.split('\n').map((line, i) => (
+              {(() => {
+                const rawLines = (session?.output || '').split('\n').filter(Boolean);
+                const visibleLines =
+                  consoleTab === 'terminal'
+                    ? rawLines.filter((l) => l.includes('[STDOUT]'))
+                    : consoleTab === 'output'
+                    ? rawLines.filter((l) => l.includes('[INFO]') || l.includes('[EVAL]'))
+                    : consoleTab === 'problems'
+                    ? rawLines.filter((l) => l.includes('[ERROR]') || l.includes('[EVAL ERROR]'))
+                    : rawLines;
+                if (visibleLines.length === 0) {
+                  return (
+                    <div className="text-[#8E9087]">
+                      {consoleTab === 'problems'
+                        ? 'No runtime or evaluation errors.'
+                        : session
+                        ? `No ${consoleTab} entries yet.`
+                        : 'Click Start above to launch an isolated Python debug session.'}
+                    </div>
+                  );
+                }
+                return visibleLines.map((line, i) => (
                   <div
                     key={i}
                     className={
-                      line.includes('[ERROR]')
+                      line.includes('[ERROR]') || line.includes('[EVAL ERROR]')
                         ? 'text-[#C84C45]'
                         : line.includes('[DEBUG]')
                         ? 'text-[#4A7C59]'
@@ -578,12 +613,8 @@ export const DebugWorkspacePage: React.FC = () => {
                   >
                     {line}
                   </div>
-                ))
-              ) : (
-                <div className="text-[#8E9087]">
-                  Click Start above to launch an isolated Python debug session.
-                </div>
-              )}
+                ));
+              })()}
             </div>
 
             <form
@@ -700,25 +731,42 @@ export const DebugWorkspacePage: React.FC = () => {
                     WATCH EXPRESSIONS
                   </div>
                   <div className="space-y-1.5 font-mono-code text-[11.5px]">
-                    {watchExprs.map((expr) => (
-                      <div
-                        key={expr}
-                        className="flex items-center justify-between py-1 border-b border-[#F5F1EA] last:border-0"
-                      >
-                        <span className="text-[#242821]">{expr}</span>
-                        {session?.status === 'paused' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              runSessionAction((id) => debugApi.evaluate(id, expr))
-                            }
-                            className="text-[10.5px] text-[#4A7C59] hover:underline cursor-pointer"
-                          >
-                            Eval
-                          </button>
-                        )}
+                    {watchExprs.length === 0 ? (
+                      <div className="text-[#8E9087] text-[11px]">
+                        Add a Python expression below to evaluate when paused.
                       </div>
-                    ))}
+                    ) : (
+                      watchExprs.map((expr) => (
+                        <div
+                          key={expr}
+                          className="flex items-center justify-between gap-2 py-1 border-b border-[#F5F1EA] last:border-0"
+                        >
+                          <span className="text-[#242821] truncate">{expr}</span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {session?.status === 'paused' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  runSessionAction((id) => debugApi.evaluate(id, expr))
+                                }
+                                className="text-[10.5px] text-[#4A7C59] hover:underline cursor-pointer"
+                              >
+                                Eval
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setWatchExprs((prev) => prev.filter((x) => x !== expr))
+                              }
+                              className="text-[10.5px] text-[#C84C45] hover:underline cursor-pointer"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
                   </div>
                   <form onSubmit={handleAddWatch} className="mt-2 flex gap-1.5">
                     <input

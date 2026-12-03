@@ -246,3 +246,90 @@ export interface GitHubImportResponse {
   imported_files_count: number;
   skipped_files_count: number;
 }
+
+export interface CdpVariableNode {
+  name: string;
+  value: string;
+  type: string;
+  subtype?: string | null;
+  expandable: boolean;
+  children: CdpVariableNode[];
+}
+
+export interface CdpCallFrame {
+  frame_id: string;
+  function_name: string;
+  file_path: string;
+  line: number;
+  column: number;
+}
+
+export interface CdpBreakpoint {
+  file_path: string;
+  line: number;
+  verified: boolean;
+  breakpoint_id?: string | null;
+}
+
+export type CdpDebugStatus = 'idle' | 'starting' | 'running' | 'paused' | 'stopped' | 'error';
+
+export interface ChangedLineRange {
+  start_line: number;
+  end_line: number;
+}
+
+export interface ChangedSourceFileInfo {
+  file_id?: string | null;
+  file_path: string;
+  original_hash: string;
+  current_hash: string;
+  modified_by?: string | null;
+  modified_by_user_id?: string | null;
+  modified_at?: string | null;
+  changed_line_range?: ChangedLineRange | null;
+}
+
+export interface CodeChangedNotification {
+  session_id: string;
+  project_id?: string;
+  file_id?: string | null;
+  file_path: string;
+  file_name: string;
+  modified_by: string;
+  modified_by_user_id?: string | null;
+  timestamp: string;
+  changed_line_range?: ChangedLineRange | null;
+  original_hash: string;
+  current_hash: string;
+  is_stale: boolean;
+  message: string;
+}
+
+export interface CdpDebugSessionState {
+  active: boolean;
+  session_id?: string | null;
+  project_id: string;
+  entry_file?: string | null;
+  status: CdpDebugStatus;
+  owner_user_id?: string | null;
+  owner_name?: string | null;
+  current_file?: string | null;
+  current_line?: number | null;
+  selected_frame_id?: string | null;
+  error?: string | null;
+  breakpoints: CdpBreakpoint[];
+  call_stack: CdpCallFrame[];
+  variables: CdpVariableNode[];
+  is_stale?: boolean;
+  stale_since?: string | null;
+  notification_dismissed?: boolean;
+  changed_files?: ChangedSourceFileInfo[];
+  tracked_file_count?: number;
+}
+
+export interface CdpDebugConsoleEntry {
+  id: string;
+  stream: 'stdout' | 'stderr' | 'debugger' | 'error';
+  text: string;
+  timestamp: string;
+}

@@ -6,11 +6,11 @@ from datetime import datetime, timedelta, timezone
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, func
 from sqlalchemy.orm import selectinload
 
 from app.db.database import get_db
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, verify_project_access
 from app.models.user import User, ProjectMember, MemberRole
 from app.models.project import Project
 from app.models.invitation import Invitation
@@ -63,16 +63,20 @@ async def create_workspace_invitation(
     db: AsyncSession = Depends(get_db),
 ):
     project_name = "Workspace"
+    if invite_in.role == MemberRole.OWNER:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Project ownership cannot be assigned via invitation.",
+        )
     if invite_in.project_id:
-        p_res = await db.execute(select(Project).where(Project.id == invite_in.project_id))
-        proj = p_res.scalar_one_or_none()
-        if not proj:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found")
-        if proj.owner_id != current_user.id:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only project owner can invite members")
+        proj = await verify_project_access(
+            invite_in.project_id, current_user, db, MemberRole.ADMIN
+        )
         project_name = proj.name
 
-    user_res = await db.execute(select(User).where(User.email == invite_in.email))
+    user_res = await db.execute(
+        select(User).where(func.lower(User.email) == invite_in.email.lower())
+    )
     existing_user = user_res.scalar_one_or_none()
     if existing_user and invite_in.project_id:
         mem_res = await db.execute(
@@ -83,6 +87,7 @@ async def create_workspace_invitation(
         )
         if not mem_res.scalar_one_or_none():
             db.add(ProjectMember(project_id=invite_in.project_id, user_id=existing_user.id, role=invite_in.role))
+            proj.visibility = "shared"
 
     inv = Invitation(
         project_id=invite_in.project_id,
@@ -122,6 +127,11 @@ async def resend_invitation(
     inv = res.scalar_one_or_none()
     if not inv:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found")
+    if inv.invited_by != current_user.id:
+        if inv.project_id:
+            await verify_project_access(inv.project_id, current_user, db, MemberRole.ADMIN)
+        else:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to resend this invitation")
     inv.status = "pending"
     inv.expires_at = datetime.now(timezone.utc) + timedelta(days=7)
     await db.commit()
@@ -154,6 +164,11 @@ async def cancel_invitation(
     inv = res.scalar_one_or_none()
     if not inv:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found")
+    if inv.invited_by != current_user.id:
+        if inv.project_id:
+            await verify_project_access(inv.project_id, current_user, db, MemberRole.ADMIN)
+        else:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to cancel this invitation")
     inv.status = "cancelled"
     await db.commit()
     await db.refresh(inv)

@@ -1,0 +1,79 @@
+# CodeSync — Development Log
+
+## Phase 6: Collaborative Debugging Layer
+
+### Architectural Decisions
+1. **Reused Existing Transport & Dependencies**:
+   - Implemented collaborative debugging over the existing authenticated WebSocket endpoint (`/ws/projects/{project_id}?token=<jwt>`) in `backend/app/api/routes/ws.py`.
+   - Reused `websockets==15.0.1` and `httpx==0.28.1` already in `backend/requirements.txt` and `lucide-react` already in `frontend/package.json`. Zero new third-party packages were installed.
+2. **Docker Security & Loopback CDP Bridge**:
+   - `DockerDebugManager` (`backend/app/debugging/docker_debug_manager.py`) launches `node --inspect-brk=0.0.0.0:9229 /workspace/<entry>` inside `codesync-node-sandbox:latest` with `--user=10001:10001`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--read-only`, `--memory=128m`, `--cpus=0.5`, `--pids-limit=64`, and read-only `/workspace:ro`, exposing CDP exclusively on `127.0.0.1:<ephemeral_port>:9229` on the host so the FastAPI backend bridges CDP events to authorized collaborators without exposing container inspector ports externally.
+3. **Line Number & Startup Race Handling**:
+   - Converted between 1-based Monaco/UI line numbers and 0-based CDP `lineNumber` values in `cdp_client.py` and `docker_debug_manager.py`.
+   - Split `enable_debugging()` and `run_if_waiting()` so initial breakpoints are registered and `debug-started` is broadcast *before* `Runtime.runIfWaitingForDebugger` executes user code.
+4. **Session Ownership & Separation from Normal Run**:
+   - Normal Run execution (`run_code` -> `Console`) remains completely separate from `start-debug` (`Debug Console`).
+   - Only `session.owner_user_id` may mutate breakpoints during an active session, step/pause/continue, select stack frames, or stop debugging; authorized project collaborators receive read-only updates (`debug-session-status`, `debug-paused`, `variables-updated`, `call-stack-updated`, `debug-console-output`).
+
+### Files Created
+- `codesync/backend/app/debugging/__init__.py`
+- `codesync/backend/app/debugging/schemas.py`
+- `codesync/backend/app/debugging/cdp_client.py`
+- `codesync/backend/app/debugging/docker_debug_manager.py`
+- `codesync/backend/tests/test_collaborative_debug_cdp.py`
+- `codesync/frontend/src/components/ide/VariablesPanel.tsx`
+- `codesync/frontend/src/components/ide/CallStackPanel.tsx`
+- `codesync/docs/IMPLEMENTATION_STATUS.md`
+- `codesync/docs/DEVELOPMENT_LOG.md`
+
+### Files Modified
+- `codesync/backend/app/services/collab_manager.py`
+- `codesync/backend/app/api/routes/ws.py`
+- `codesync/frontend/src/types/index.ts`
+- `codesync/frontend/src/components/ide/CollaborativeCodeEditor.tsx`
+- `codesync/frontend/src/pages/IdePage.tsx`
+
+### Verification Runs
+- **Backend pytest (`.\venv\Scripts\pytest.exe -v`)**: `13 passed, 2 skipped, 1 warning in 50.12s`.
+  - `tests/test_collaborative_debug_cdp.py::test_docker_debug_command_security_and_path_mapping` PASSED
+  - `tests/test_collaborative_debug_cdp.py::test_collaborative_cdp_debug_workflow_and_permissions` PASSED
+  - `tests/test_collaborative_debug_cdp.py::test_live_docker_cdp_debug_session` SKIPPED (Docker CLI unavailable on host)
+### Live Verification
+- **Live HTTP Checks**: `GET http://127.0.0.1:8000/health` -> `200 OK`; `GET http://localhost:5173/login` -> `200 OK`.
+
+---
+
+## Phase 7: Code-Change Awareness During Debugging
+
+### Architectural Decisions
+1. **Server-Side Yjs Content Extraction (`pycrdt==0.14.13`)**:
+   - Installed `pycrdt==0.14.13` so `CollaborationManager` maintains a lightweight `pycrdt.Doc` (`Text('monaco')`) per Yjs room from incoming `y-websocket` `sync step 2` / `update` frames without breaking raw Yjs binary frame relaying.
+2. **SHA-256 Versioning & ~500 ms Debounced Comparison**:
+   - `DockerDebugManager.start_session` captures SHA-256 hashes (`compute_sha256`) and text snapshots for all project source files (`file_id` + relative `file_path`), preferring live `collab_manager.get_doc_text(room)` over stale DB snapshots when unsaved Yjs edits exist.
+   - `on_source_document_updated` debounces incoming Yjs/REST updates by `0.5s` per `(session_id, file_id)`, computes `difflib` changed line ranges, ignores unchanged hashes, emits private `code-changed` / `debug-session-stale` alerts strictly to `sess.owner_user_id`, and clears stale state with `debug-session-fresh` if source reverts to `original_hash`.
+3. **Owner-Only Notifications, Safe Restart & Non-Destructive Refresh**:
+   - `CollaborationManager.send_to_project_user` + `exclude_user_id` ensure private `code-changed` notifications never reach unrelated project members or outside users.
+   - `restart-debug` preflight-validates Docker and file bundles before stopping the existing session, clears stale flags only once the restarted session begins cleanly, and preserves all Phase 6 Docker sandbox security flags.
+   - `refresh-source-view` syncs non-dirty files in `IdePage` without overwriting unsaved `dirtyFileIds` or restarting debugging.
+
+### Files Created
+- `codesync/frontend/src/components/ide/CodeChangeBanner.tsx`
+- `codesync/backend/tests/test_phase7_code_change_awareness.py`
+
+### Files Modified
+- `codesync/backend/requirements.txt`
+- `codesync/backend/app/services/collab_manager.py`
+- `codesync/backend/app/debugging/schemas.py`
+- `codesync/backend/app/debugging/docker_debug_manager.py`
+- `codesync/backend/app/api/routes/ws.py`
+- `codesync/backend/app/api/routes/files.py`
+- `codesync/frontend/src/types/index.ts`
+- `codesync/frontend/src/pages/IdePage.tsx`
+- `codesync/docs/IMPLEMENTATION_STATUS.md`
+- `codesync/docs/DEVELOPMENT_LOG.md`
+
+### Verification Runs
+- **Backend pytest (`.\venv\Scripts\pytest.exe -v`)**: `14 passed, 2 skipped, 1 warning in 58.98s` (`tests/test_phase7_code_change_awareness.py::test_phase7_code_change_awareness_workflow PASSED`, covering all 9 required scenarios).
+- **Frontend (`npm.cmd run lint; npm.cmd run build`)**: `oxlint` `Found 25 warnings and 0 errors` (31 files, 629ms); `tsc -b && vite build` `2842 modules transformed`, built in `4.98s`.
+- **Live HTTP Checks**: `GET http://127.0.0.1:8000/health` -> `200 OK`; `GET http://localhost:5173/login` -> `200 OK`.
+

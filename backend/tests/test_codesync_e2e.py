@@ -313,12 +313,158 @@ async def test_isolated_execution_debugging_and_revision_divergence(monkeypatch)
         assert stop_res.status_code == 200
 
 
-def test_websocket_yjs_relay_two_clients():
-    room = f"test_room_{uuid.uuid4().hex[:8]}"
+def test_websocket_yjs_relay_two_clients(monkeypatch):
+    private_key, issuer = _setup_test_jwks(monkeypatch)
     with TestClient(app) as client:
-        with client.websocket_connect(f"/ws/yjs/{room}") as ws1:
-            with client.websocket_connect(f"/ws/yjs/{room}") as ws2:
-                sample_frame = bytes([0, 2, 1, 2, 3, 4])
-                ws1.send_bytes(sample_frame)
-                received = ws2.receive_bytes()
-                assert received == sample_frame
+        # Provision owner, viewer, and outsider users
+        owner_sub = str(uuid.uuid4())
+        viewer_sub = str(uuid.uuid4())
+        outsider_sub = str(uuid.uuid4())
+        now = int(time.time())
+
+        def _tok(sub, prefix):
+            return jwt.encode(
+                {
+                    "sub": sub,
+                    "email": f"{prefix}_{sub[:8]}@codesync.io",
+                    "aud": "authenticated",
+                    "iss": issuer,
+                    "iat": now,
+                    "exp": now + 3600,
+                    "user_metadata": {"full_name": f"{prefix.title()} WS"},
+                },
+                private_key,
+                algorithm="RS256",
+                headers={"kid": "e2e-key-1"},
+            )
+
+        owner_tok = _tok(owner_sub, "wsowner")
+        viewer_tok = _tok(viewer_sub, "wsviewer")
+        outsider_tok = _tok(outsider_sub, "wsout")
+        owner_h = {"Authorization": f"Bearer {owner_tok}"}
+
+        v_profile = client.get("/api/auth/me", headers={"Authorization": f"Bearer {viewer_tok}"}).json()
+        client.get("/api/auth/me", headers={"Authorization": f"Bearer {outsider_tok}"})
+
+        proj = client.post(
+            "/api/projects",
+            headers=owner_h,
+            json={
+                "name": f"WSRelay_{uuid.uuid4().hex[:6]}",
+                "programming_language": "Python",
+                "invite_emails": [v_profile["email"]],
+            },
+        ).json()
+        pid = proj["id"]
+        client.patch(
+            f"/api/projects/{pid}/members/{v_profile['id']}",
+            headers=owner_h,
+            json={"role": "viewer"},
+        )
+        files = client.get(f"/api/projects/{pid}/files", headers=owner_h).json()
+        fid = files[0]["id"]
+        room = f"{pid}:{fid}"
+
+        # Unauthenticated & outsider WebSocket connections must be rejected
+        with pytest.raises(Exception):
+            with client.websocket_connect(f"/ws/yjs/{room}"):
+                pass
+        with pytest.raises(Exception):
+            with client.websocket_connect(f"/ws/yjs/{room}?token={outsider_tok}"):
+                pass
+        with pytest.raises(Exception):
+            with client.websocket_connect(f"/ws/projects/{pid}"):
+                pass
+        with pytest.raises(Exception):
+            with client.websocket_connect(f"/ws/projects/{pid}?token={outsider_tok}"):
+                pass
+
+        # Authorized clients relay Yjs updates; viewer cannot inject document edits
+        with client.websocket_connect(f"/ws/yjs/{room}?token={owner_tok}") as ws1:
+            with client.websocket_connect(f"/ws/yjs/{room}?token={viewer_tok}") as ws_viewer:
+                viewer_edit = bytes([0, 2, 9, 9])
+                ws_viewer.send_bytes(viewer_edit)
+                owner_edit = bytes([0, 2, 1, 2, 3, 4])
+                ws1.send_bytes(owner_edit)
+                received = ws_viewer.receive_bytes()
+                assert received == owner_edit
+
+        client.delete(f"/api/projects/{pid}", headers=owner_h)
+
+
+@pytest.mark.asyncio
+async def test_security_access_control_and_invitation_claiming(monkeypatch):
+    private_key, issuer = _setup_test_jwks(monkeypatch)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        owner_tok, owner_user = await _provision_supabase_user(client, private_key, issuer, "secowner")
+        outsider_tok, _ = await _provision_supabase_user(client, private_key, issuer, "secout")
+
+        # Token without email claim must provision cleanly using @users.codesync.io
+        no_email_sub = str(uuid.uuid4())
+        now = int(time.time())
+        no_email_tok = jwt.encode(
+            {"sub": no_email_sub, "aud": "authenticated", "iss": issuer, "iat": now, "exp": now + 3600},
+            private_key,
+            algorithm="RS256",
+            headers={"kid": "e2e-key-1"},
+        )
+        ne_res = await client.get("/api/auth/me", headers={"Authorization": f"Bearer {no_email_tok}"})
+        assert ne_res.status_code == 200
+        assert ne_res.json()["email"].endswith("@users.codesync.io")
+
+        owner_h = {"Authorization": f"Bearer {owner_tok}"}
+        outsider_h = {"Authorization": f"Bearer {outsider_tok}"}
+
+        pending_email = f"pending_{uuid.uuid4().hex[:6]}@codesync.io"
+        proj_res = await client.post(
+            "/api/projects",
+            headers=owner_h,
+            json={
+                "name": f"SecProj_{uuid.uuid4().hex[:6]}",
+                "invite_emails": [pending_email, pending_email.upper()],
+            },
+        )
+        assert proj_res.status_code == 201
+        pid = proj_res.json()["id"]
+
+        # Path traversal rejected on file create
+        trav = await client.post(
+            f"/api/projects/{pid}/files",
+            headers=owner_h,
+            json={"path": "../../etc/passwd", "content": "x"},
+        )
+        assert trav.status_code == 400
+
+        # Outsider cannot cancel owner's invitation
+        inv_res = await client.post(
+            f"/api/projects/{pid}/invitations",
+            headers=owner_h,
+            json={"email": f"other_{uuid.uuid4().hex[:4]}@codesync.io", "role": "editor", "project_id": pid},
+        )
+        assert inv_res.status_code == 201
+        inv_id = inv_res.json()["id"]
+        assert (await client.post(f"/api/invitations/{inv_id}/cancel", headers=outsider_h)).status_code == 403
+
+        # Inviting as owner rejected
+        owner_inv = await client.post(
+            f"/api/projects/{pid}/invitations",
+            headers=owner_h,
+            json={"email": f"boss_{uuid.uuid4().hex[:4]}@codesync.io", "role": "owner", "project_id": pid},
+        )
+        assert owner_inv.status_code == 400
+
+        # Pending invitee signs in later -> automatically receives project access
+        pend_sub = str(uuid.uuid4())
+        pend_tok = jwt.encode(
+            {"sub": pend_sub, "email": pending_email, "aud": "authenticated", "iss": issuer, "iat": now, "exp": now + 3600},
+            private_key,
+            algorithm="RS256",
+            headers={"kid": "e2e-key-1"},
+        )
+        pend_h = {"Authorization": f"Bearer {pend_tok}"}
+        assert (await client.get("/api/auth/me", headers=pend_h)).status_code == 200
+        pend_projs = (await client.get("/api/projects", headers=pend_h)).json()
+        assert any(p["id"] == pid for p in pend_projs)
+
+        await client.delete(f"/api/projects/{pid}", headers=owner_h)

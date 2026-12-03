@@ -4,9 +4,10 @@ Real-time Collaboration Manager for Yjs CRDT synchronization, awareness, and pro
 import asyncio
 import base64
 import logging
-from typing import Dict, Set, Any
+from typing import Dict, Optional, Set, Any
 from uuid import UUID
 from fastapi import WebSocket
+import pycrdt
 
 logger = logging.getLogger("codesync.collab")
 
@@ -19,10 +20,15 @@ class CollaborationManager:
         self.doc_rooms: Dict[str, Set[WebSocket]] = {}
         # latest binary sync states per doc room (list of raw Yjs sync update frames for replay)
         self.doc_updates: Dict[str, list[bytes]] = {}
+        # live server-side Yjs CRDT docs & decoded plain-text mirrors per doc room
+        self.doc_crdts: Dict[str, pycrdt.Doc] = {}
+        self.doc_texts: Dict[str, str] = {}
         # latest awareness states per websocket in a doc room
         self.awareness_states: Dict[str, Dict[WebSocket, bytes]] = {}
         # project-level notification sockets: project_id -> set of WebSocket
         self.project_rooms: Dict[str, Set[WebSocket]] = {}
+        # socket -> user_id mapping to handle multi-tab disconnect safely
+        self.project_socket_users: Dict[str, Dict[WebSocket, str]] = {}
         # active users per project_id -> {user_id: {user_id, name, initials, active_file, color}}
         self.project_presence: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self._lock = asyncio.Lock()
@@ -56,22 +62,64 @@ class CollaborationManager:
             if room_id in self.awareness_states:
                 self.awareness_states[room_id].pop(websocket, None)
 
-    async def broadcast_doc_bytes(self, room_id: str, sender: WebSocket, payload: bytes) -> None:
+    def _apply_yjs_frame(self, room_id: str, payload: bytes) -> Optional[str]:
+        """Decode a y-websocket sync update/step2 frame into the room's pycrdt Doc and return updated text."""
+        try:
+            dec = pycrdt.Decoder(payload)
+            msg_type = dec.read_var_uint()
+            if msg_type != 0:
+                return None
+            sub_type = dec.read_var_uint()
+            if sub_type not in (1, 2):
+                return None
+            update = dec.read_message()
+            if not update:
+                return None
+            doc = self.doc_crdts.get(room_id)
+            if doc is None:
+                doc = pycrdt.Doc()
+                doc.get("monaco", type=pycrdt.Text)
+                self.doc_crdts[room_id] = doc
+            doc.apply_update(update)
+            text_val = str(doc.get("monaco", type=pycrdt.Text))
+            self.doc_texts[room_id] = text_val
+            return text_val
+        except Exception:
+            return None
+
+    def get_doc_text(self, room_id: str) -> Optional[str]:
+        """Return the live server-decoded Yjs plain text if Yjs updates have been observed."""
+        return self.doc_texts.get(room_id)
+
+    async def broadcast_doc_bytes(
+        self,
+        room_id: str,
+        sender: WebSocket,
+        payload: bytes,
+        can_edit: bool = True,
+    ) -> Optional[str]:
         """
         Relays Yjs protocol frames to peers in the same document room.
         y-websocket message types:
           0 = sync (step1=0, step2=1, update=2)
           1 = awareness
+        Viewers (`can_edit=False`) cannot inject document update/sync-step2 frames.
+        Returns decoded Y.Text string when a valid Yjs CRDT text update is applied.
         """
         if not payload:
-            return
+            return None
         msg_type = payload[0]
+        is_doc_mutation = msg_type == 0 and len(payload) > 1 and payload[1] in (1, 2)
+        if is_doc_mutation and not can_edit:
+            return None
+        updated_text: Optional[str] = None
         async with self._lock:
-            if msg_type == 0 and len(payload) > 1 and payload[1] in (1, 2):
+            if is_doc_mutation:
                 buf = self.doc_updates.setdefault(room_id, [])
                 buf.append(payload)
                 if len(buf) > 250:
                     self.doc_updates[room_id] = buf[-250:]
+                updated_text = self._apply_yjs_frame(room_id, payload)
             elif msg_type == 1:
                 self.awareness_states.setdefault(room_id, {})[sender] = payload
             peers = [ws for ws in self.doc_rooms.get(room_id, set()) if ws != sender]
@@ -81,6 +129,7 @@ class CollaborationManager:
                 await peer.send_bytes(payload)
             except Exception:
                 pass
+        return updated_text
 
     def get_snapshot_b64(self, room_id: str) -> str:
         updates = self.doc_updates.get(room_id, [])
@@ -96,7 +145,9 @@ class CollaborationManager:
         for chunk in snapshot_b64.split("|"):
             if chunk:
                 try:
-                    frames.append(base64.b64decode(chunk.encode("ascii")))
+                    raw = base64.b64decode(chunk.encode("ascii"))
+                    frames.append(raw)
+                    self._apply_yjs_frame(room_id, raw)
                 except Exception:
                     pass
         if frames:
@@ -112,6 +163,7 @@ class CollaborationManager:
         uid = str(user_info["user_id"])
         async with self._lock:
             self.project_rooms.setdefault(project_id, set()).add(websocket)
+            self.project_socket_users.setdefault(project_id, {})[websocket] = uid
             self.project_presence.setdefault(project_id, {})[uid] = user_info
             presence_list = list(self.project_presence[project_id].values())
         await self.broadcast_project_event(
@@ -119,27 +171,65 @@ class CollaborationManager:
             {"type": "presence", "collaborators": presence_list},
         )
 
-    async def disconnect_project(self, project_id: str, websocket: WebSocket, user_id: UUID) -> None:
+    async def disconnect_project(self, project_id: str, websocket: WebSocket, user_id: UUID | str) -> bool:
         uid = str(user_id)
+        still_connected = False
         async with self._lock:
             if project_id in self.project_rooms:
                 self.project_rooms[project_id].discard(websocket)
                 if not self.project_rooms[project_id]:
                     del self.project_rooms[project_id]
-            if project_id in self.project_presence:
+            sock_map = self.project_socket_users.get(project_id)
+            if sock_map is not None:
+                sock_map.pop(websocket, None)
+                still_connected = any(v == uid for v in sock_map.values())
+                if not sock_map:
+                    del self.project_socket_users[project_id]
+            if not still_connected and project_id in self.project_presence:
                 self.project_presence[project_id].pop(uid, None)
+                if not self.project_presence[project_id]:
+                    del self.project_presence[project_id]
             presence_list = list(self.project_presence.get(project_id, {}).values())
         await self.broadcast_project_event(
             project_id,
             {"type": "presence", "collaborators": presence_list},
         )
+        return still_connected
 
-    async def broadcast_project_event(self, project_id: str, event: Dict[str, Any]) -> None:
+    async def broadcast_project_event(
+        self,
+        project_id: str,
+        event: Dict[str, Any],
+        exclude_user_id: Optional[str] = None,
+    ) -> None:
         async with self._lock:
-            peers = list(self.project_rooms.get(project_id, set()))
+            sock_map = self.project_socket_users.get(project_id, {})
+            excl = str(exclude_user_id) if exclude_user_id else None
+            peers = [
+                ws
+                for ws in self.project_rooms.get(project_id, set())
+                if not excl or sock_map.get(ws) != excl
+            ]
         for peer in peers:
             try:
                 await peer.send_json(event)
+            except Exception:
+                pass
+
+    async def send_to_project_user(
+        self,
+        project_id: str,
+        user_id: str,
+        event: Dict[str, Any],
+    ) -> None:
+        """Deliver a private project WebSocket event strictly to one authenticated user's connections."""
+        uid = str(user_id)
+        async with self._lock:
+            sock_map = self.project_socket_users.get(project_id, {})
+            targets = [ws for ws, mapped_uid in sock_map.items() if mapped_uid == uid]
+        for ws in targets:
+            try:
+                await ws.send_json(event)
             except Exception:
                 pass
 
