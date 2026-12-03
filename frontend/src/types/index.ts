@@ -31,6 +31,7 @@ export interface Project {
   template: string;
   status: 'active' | 'archived';
   current_revision: number;
+  user_role?: MemberRole;
   collaborators: CollaboratorBrief[];
   file_count: number;
   created_at: string;
@@ -40,11 +41,13 @@ export interface Project {
 export interface ProjectFile {
   id: string;
   project_id: string;
+  name?: string;
   path: string;
   language: string;
   content: string;
   content_hash: string;
   revision: number;
+  updated_by?: string | null;
   last_modified_by?: string | null;
   last_modified_by_name?: string | null;
   created_at: string;

@@ -12,7 +12,7 @@ from app.db.database import get_db
 from app.api.deps import get_current_user, verify_project_access
 from app.models.user import User, ProjectMember, MemberRole
 from app.models.project import Project
-from app.models.file import ProjectFile, compute_sha256
+from app.models.file import ProjectFile, FileSnapshot, compute_sha256, filename_from_path
 from app.models.invitation import Invitation
 from app.models.revision import SourceRevisionEvent
 from app.schemas.project import (
@@ -78,10 +78,11 @@ def _template_files(project_name: str, language: str, template: str) -> list[tup
     ]
 
 
-async def _serialize_project(project: Project, db: AsyncSession) -> ProjectResponse:
+async def _serialize_project(project: Project, db: AsyncSession, current_user_id: UUID | None = None) -> ProjectResponse:
     owner_res = await db.execute(select(User).where(User.id == project.owner_id))
     owner = owner_res.scalar_one_or_none()
     collaborators: list[CollaboratorBrief] = []
+    user_role: MemberRole | None = MemberRole.OWNER if current_user_id == project.owner_id else None
     if owner:
         collaborators.append(
             CollaboratorBrief(
@@ -95,6 +96,8 @@ async def _serialize_project(project: Project, db: AsyncSession) -> ProjectRespo
         select(ProjectMember).options(selectinload(ProjectMember.user)).where(ProjectMember.project_id == project.id)
     )
     for m in mem_res.scalars().all():
+        if current_user_id and m.user_id == current_user_id and user_role is None:
+            user_role = m.role
         if m.user and m.user_id != project.owner_id:
             collaborators.append(
                 CollaboratorBrief(
@@ -117,6 +120,7 @@ async def _serialize_project(project: Project, db: AsyncSession) -> ProjectRespo
         template=project.template,
         status=project.status,
         current_revision=project.current_revision,
+        user_role=user_role,
         collaborators=collaborators,
         file_count=file_count,
         created_at=project.created_at,
@@ -137,7 +141,7 @@ async def list_projects(
         .order_by(Project.updated_at.desc())
     )
     projects = result.scalars().all()
-    return [await _serialize_project(p, db) for p in projects]
+    return [await _serialize_project(p, db, current_user.id) for p in projects]
 
 
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -178,17 +182,28 @@ async def create_project(
     db.add(owner_member)
 
     for path, lang, content in _template_files(project.name, project.programming_language, project.template):
+        content_hash = compute_sha256(content)
         pf = ProjectFile(
             project_id=project.id,
+            name=filename_from_path(path),
             path=path,
             language=lang,
             content=content,
-            content_hash=compute_sha256(content),
+            content_hash=content_hash,
             revision=1,
+            updated_by=current_user.id,
             last_modified_by=current_user.id,
         )
         db.add(pf)
         await db.flush()
+        db.add(
+            FileSnapshot(
+                file_id=pf.id,
+                revision=1,
+                text_content=content,
+                version_hash=content_hash,
+            )
+        )
         db.add(
             SourceRevisionEvent(
                 project_id=project.id,
@@ -218,7 +233,7 @@ async def create_project(
 
     await db.commit()
     await db.refresh(project)
-    return await _serialize_project(project, db)
+    return await _serialize_project(project, db, current_user.id)
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)
@@ -228,7 +243,7 @@ async def get_project(
     db: AsyncSession = Depends(get_db),
 ):
     project = await verify_project_access(project_id, current_user, db, MemberRole.VIEWER)
-    return await _serialize_project(project, db)
+    return await _serialize_project(project, db, current_user.id)
 
 
 @router.patch("/{project_id}", response_model=ProjectResponse)
@@ -238,14 +253,14 @@ async def update_project(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await verify_project_access(project_id, current_user, db, MemberRole.EDITOR)
+    project = await verify_project_access(project_id, current_user, db, MemberRole.ADMIN)
     for field in ("name", "description", "icon", "visibility", "programming_language", "status"):
         val = getattr(project_in, field)
         if val is not None:
             setattr(project, field, val)
     await db.commit()
     await db.refresh(project)
-    return await _serialize_project(project, db)
+    return await _serialize_project(project, db, current_user.id)
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)

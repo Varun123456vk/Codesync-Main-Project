@@ -13,7 +13,7 @@ from app.db.database import AsyncSessionLocal, engine, Base
 import app.models  # noqa: F401
 from app.models.user import User, ProjectMember, MemberRole
 from app.models.project import Project
-from app.models.file import ProjectFile, compute_sha256
+from app.models.file import ProjectFile, FileSnapshot, compute_sha256, filename_from_path
 from app.models.invitation import Invitation
 from app.models.debug_session import DebugSession, DebugStatus
 from app.models.revision import SourceRevisionEvent
@@ -192,86 +192,114 @@ async def seed() -> None:
 
         f_main = ProjectFile(
             project_id=p1.id,
+            name="main.py",
             path="src/main.py",
             language="python",
             content=DEBUG_SCRIPT_REV25,
             content_hash=compute_sha256(DEBUG_SCRIPT_REV25),
             revision=25,
+            updated_by=alex.id,
             last_modified_by=alex.id,
         )
         f_app = ProjectFile(
             project_id=p1.id,
+            name="app.py",
             path="src/app.py",
             language="python",
             content=APP_PY_REV25,
             content_hash=compute_sha256(APP_PY_REV25),
             revision=25,
+            updated_by=alex.id,
             last_modified_by=alex.id,
         )
         f_routes = ProjectFile(
             project_id=p1.id,
+            name="routes.py",
             path="src/routes.py",
             language="python",
             content='"""API route handlers."""\n\ndef register_routes(app):\n    pass\n',
             content_hash=compute_sha256('"""API route handlers."""\n\ndef register_routes(app):\n    pass\n'),
             revision=24,
+            updated_by=sarah.id,
             last_modified_by=sarah.id,
         )
         f_models = ProjectFile(
             project_id=p1.id,
+            name="models.py",
             path="src/models.py",
             language="python",
             content='"""Catalog & Order domain models."""\nfrom dataclasses import dataclass\n\n@dataclass\nclass Product:\n    id: int\n    name: str\n    price: int\n',
             content_hash=compute_sha256('"""Catalog & Order domain models."""\nfrom dataclasses import dataclass\n\n@dataclass\nclass Product:\n    id: int\n    name: str\n    price: int\n'),
             revision=23,
+            updated_by=alex.id,
             last_modified_by=alex.id,
         )
         f_test = ProjectFile(
             project_id=p1.id,
+            name="test_catalog.py",
             path="tests/test_catalog.py",
             language="python",
             content='def test_price_filter():\n    prices = [55000, 1500]\n    assert all(p > 1000 for p in prices)\n',
             content_hash=compute_sha256('def test_price_filter():\n    prices = [55000, 1500]\n    assert all(p > 1000 for p in prices)\n'),
             revision=22,
+            updated_by=david.id,
             last_modified_by=david.id,
         )
         f_req = ProjectFile(
             project_id=p1.id,
+            name="requirements.txt",
             path="requirements.txt",
             language="plaintext",
             content="flask==3.0.0\npytest==8.3.5\n",
             content_hash=compute_sha256("flask==3.0.0\npytest==8.3.5\n"),
             revision=10,
+            updated_by=varun.id,
             last_modified_by=varun.id,
         )
         f_readme = ProjectFile(
             project_id=p1.id,
+            name="README.md",
             path="README.md",
             language="markdown",
             content="# E-Commerce Platform\n\nCollaborative Python service with real-time CRDT editing and revision-aware debugging.\n",
             content_hash=compute_sha256("# E-Commerce Platform\n\nCollaborative Python service with real-time CRDT editing and revision-aware debugging.\n"),
             revision=10,
+            updated_by=varun.id,
             last_modified_by=varun.id,
         )
-        db.add_all([f_main, f_app, f_routes, f_models, f_test, f_req, f_readme])
+        p1_files = [f_main, f_app, f_routes, f_models, f_test, f_req, f_readme]
+        db.add_all(p1_files)
 
+        extra_files = []
         for proj, path, lang, code in [
             (p2, "src/index.js", "javascript", "const students = [{ id: 1, name: 'Aarav', gpa: 3.9 }];\nconsole.log(students);\n"),
             (p3, "src/App.tsx", "typescript", "export function Portfolio() { return 'Varun Kumar — Systems Engineer'; }\n"),
             (p4, "src/pipeline.py", "python", "def summarize(values):\n    return sum(values) / max(len(values), 1)\nprint(summarize([10, 20, 30]))\n"),
         ]:
+            ef = ProjectFile(
+                project_id=proj.id,
+                name=filename_from_path(path),
+                path=path,
+                language=lang,
+                content=code,
+                content_hash=compute_sha256(code),
+                revision=proj.current_revision,
+                updated_by=proj.owner_id,
+                last_modified_by=proj.owner_id,
+            )
+            extra_files.append(ef)
+            db.add(ef)
+        await db.flush()
+
+        for sf in [*p1_files, *extra_files]:
             db.add(
-                ProjectFile(
-                    project_id=proj.id,
-                    path=path,
-                    language=lang,
-                    content=code,
-                    content_hash=compute_sha256(code),
-                    revision=proj.current_revision,
-                    last_modified_by=proj.owner_id,
+                FileSnapshot(
+                    file_id=sf.id,
+                    revision=sf.revision,
+                    text_content=sf.content,
+                    version_hash=sf.content_hash,
                 )
             )
-        await db.flush()
 
         db.add_all([
             SourceRevisionEvent(

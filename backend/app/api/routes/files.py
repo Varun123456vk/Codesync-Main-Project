@@ -1,5 +1,5 @@
 """
-File operations, source revision tracking, and diff comparison API routes.
+File operations, source revision tracking, FileSnapshot persistence, and diff comparison API routes.
 """
 import difflib
 from uuid import UUID
@@ -12,12 +12,11 @@ from sqlalchemy.orm import selectinload
 from app.db.database import get_db
 from app.api.deps import get_current_user, verify_project_access
 from app.models.user import User, MemberRole
-from app.models.file import ProjectFile, compute_sha256
+from app.models.file import ProjectFile, FileSnapshot, compute_sha256, filename_from_path
 from app.models.revision import SourceRevisionEvent
 from app.schemas.file import (
     FileCreate,
     FileUpdate,
-    FileRename,
     FileResponse,
     RevisionEventResponse,
     FileDiffResponse,
@@ -47,6 +46,24 @@ def _detect_language(path: str, explicit: Optional[str] = None) -> str:
     if lower.endswith(".css"):
         return "css"
     return "plaintext"
+
+
+def _serialize_file(pf: ProjectFile, author_name: Optional[str] = None) -> FileResponse:
+    return FileResponse(
+        id=pf.id,
+        project_id=pf.project_id,
+        name=pf.name or filename_from_path(pf.path),
+        path=pf.path,
+        language=pf.language,
+        content=pf.content,
+        content_hash=pf.content_hash,
+        revision=pf.revision,
+        updated_by=pf.updated_by or pf.last_modified_by,
+        last_modified_by=pf.last_modified_by or pf.updated_by,
+        last_modified_by_name=author_name,
+        created_at=pf.created_at,
+        updated_at=pf.updated_at,
+    )
 
 
 def _compute_diff_lines(old_text: str, new_text: str) -> tuple[list[DiffLine], int, int]:
@@ -101,7 +118,7 @@ async def list_files(
         select(ProjectFile).where(ProjectFile.project_id == project_id).order_by(ProjectFile.path.asc())
     )
     files = result.scalars().all()
-    user_ids = {f.last_modified_by for f in files if f.last_modified_by}
+    user_ids = {f.updated_by or f.last_modified_by for f in files if (f.updated_by or f.last_modified_by)}
     users_map: dict[UUID, str] = {}
     if user_ids:
         u_res = await db.execute(select(User).where(User.id.in_(user_ids)))
@@ -109,19 +126,7 @@ async def list_files(
             users_map[u.id] = u.name or u.username
 
     return [
-        FileResponse(
-            id=f.id,
-            project_id=f.project_id,
-            path=f.path,
-            language=f.language,
-            content=f.content,
-            content_hash=f.content_hash,
-            revision=f.revision,
-            last_modified_by=f.last_modified_by,
-            last_modified_by_name=users_map.get(f.last_modified_by) if f.last_modified_by else None,
-            created_at=f.created_at,
-            updated_at=f.updated_at,
-        )
+        _serialize_file(f, users_map.get(f.updated_by or f.last_modified_by) if (f.updated_by or f.last_modified_by) else None)
         for f in files
     ]
 
@@ -134,7 +139,9 @@ async def create_file(
     db: AsyncSession = Depends(get_db),
 ):
     project = await verify_project_access(project_id, current_user, db, MemberRole.EDITOR)
-    clean_path = file_in.path.lstrip("/")
+    clean_path = file_in.path.strip().lstrip("/")
+    if not clean_path:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File path cannot be empty")
     existing = await db.execute(
         select(ProjectFile).where(ProjectFile.project_id == project_id, ProjectFile.path == clean_path)
     )
@@ -142,17 +149,28 @@ async def create_file(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File already exists at this path")
 
     project.current_revision += 1
+    content_hash = compute_sha256(file_in.content)
     pf = ProjectFile(
         project_id=project_id,
+        name=filename_from_path(clean_path),
         path=clean_path,
         language=_detect_language(clean_path, file_in.language),
         content=file_in.content,
-        content_hash=compute_sha256(file_in.content),
+        content_hash=content_hash,
         revision=project.current_revision,
+        updated_by=current_user.id,
         last_modified_by=current_user.id,
     )
     db.add(pf)
     await db.flush()
+    db.add(
+        FileSnapshot(
+            file_id=pf.id,
+            revision=pf.revision,
+            text_content=file_in.content,
+            version_hash=content_hash,
+        )
+    )
     db.add(
         SourceRevisionEvent(
             project_id=project_id,
@@ -166,19 +184,7 @@ async def create_file(
     )
     await db.commit()
     await db.refresh(pf)
-    return FileResponse(
-        id=pf.id,
-        project_id=pf.project_id,
-        path=pf.path,
-        language=pf.language,
-        content=pf.content,
-        content_hash=pf.content_hash,
-        revision=pf.revision,
-        last_modified_by=pf.last_modified_by,
-        last_modified_by_name=current_user.name or current_user.username,
-        created_at=pf.created_at,
-        updated_at=pf.updated_at,
-    )
+    return _serialize_file(pf, current_user.name or current_user.username)
 
 
 @router.get("/files/{file_id}", response_model=FileResponse)
@@ -195,18 +201,7 @@ async def get_file(
     pf = res.scalar_one_or_none()
     if not pf:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
-    return FileResponse(
-        id=pf.id,
-        project_id=pf.project_id,
-        path=pf.path,
-        language=pf.language,
-        content=pf.content,
-        content_hash=pf.content_hash,
-        revision=pf.revision,
-        last_modified_by=pf.last_modified_by,
-        created_at=pf.created_at,
-        updated_at=pf.updated_at,
-    )
+    return _serialize_file(pf)
 
 
 @router.patch("/files/{file_id}", response_model=FileResponse)
@@ -225,30 +220,65 @@ async def update_file(
     if not pf:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
 
-    new_hash = compute_sha256(file_in.content)
-    if new_hash == pf.content_hash:
-        return FileResponse(
-            id=pf.id,
-            project_id=pf.project_id,
-            path=pf.path,
-            language=pf.language,
-            content=pf.content,
-            content_hash=pf.content_hash,
-            revision=pf.revision,
-            last_modified_by=pf.last_modified_by,
-            last_modified_by_name=current_user.name or current_user.username,
-            created_at=pf.created_at,
-            updated_at=pf.updated_at,
+    if (
+        file_in.last_known_revision is not None
+        and file_in.last_known_revision < pf.revision
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Stale revision ({file_in.last_known_revision} < {pf.revision}). Reload latest collaborative state before saving.",
         )
 
+    rename_target = (file_in.new_path or file_in.path or "").strip().lstrip("/")
+    renamed = bool(rename_target and rename_target != pf.path)
+    if renamed:
+        dup = await db.execute(
+            select(ProjectFile).where(
+                ProjectFile.project_id == project_id,
+                ProjectFile.path == rename_target,
+                ProjectFile.id != pf.id,
+            )
+        )
+        if dup.scalar_one_or_none():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Another file already exists at the target path",
+            )
+
+    new_content = file_in.content if file_in.content is not None else pf.content
+    new_hash = compute_sha256(new_content)
+    content_changed = new_hash != pf.content_hash
+
+    if not content_changed and not renamed:
+        return _serialize_file(pf, current_user.name or current_user.username)
+
     previous_content = pf.content
+    old_path = pf.path
     project.current_revision += 1
-    pf.content = file_in.content
+
+    if renamed:
+        pf.path = rename_target
+        pf.name = filename_from_path(rename_target)
+        pf.language = _detect_language(rename_target)
+
+    pf.content = new_content
     pf.content_hash = new_hash
     pf.revision = project.current_revision
+    pf.updated_by = current_user.id
     pf.last_modified_by = current_user.id
 
-    summary = file_in.change_summary or f"Modified {pf.path}"
+    summary = file_in.change_summary or (
+        f"Renamed {old_path} -> {pf.path}" if renamed and not content_changed else f"Modified {pf.path}"
+    )
+
+    db.add(
+        FileSnapshot(
+            file_id=pf.id,
+            revision=pf.revision,
+            text_content=new_content,
+            version_hash=new_hash,
+        )
+    )
     db.add(
         SourceRevisionEvent(
             project_id=project_id,
@@ -256,7 +286,7 @@ async def update_file(
             revision=project.current_revision,
             updated_by=current_user.id,
             previous_content=previous_content,
-            new_content=file_in.content,
+            new_content=new_content,
             change_summary=summary,
         )
     )
@@ -276,19 +306,7 @@ async def update_file(
         },
     )
 
-    return FileResponse(
-        id=pf.id,
-        project_id=pf.project_id,
-        path=pf.path,
-        language=pf.language,
-        content=pf.content,
-        content_hash=pf.content_hash,
-        revision=pf.revision,
-        last_modified_by=pf.last_modified_by,
-        last_modified_by_name=current_user.name or current_user.username,
-        created_at=pf.created_at,
-        updated_at=pf.updated_at,
-    )
+    return _serialize_file(pf, current_user.name or current_user.username)
 
 
 @router.delete("/files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)

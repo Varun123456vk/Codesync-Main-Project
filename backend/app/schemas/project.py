@@ -68,6 +68,7 @@ class ProjectResponse(BaseModel):
     template: str
     status: str
     current_revision: int
+    user_role: Optional[MemberRole] = None
     collaborators: List[CollaboratorBrief] = []
     file_count: int = 0
     created_at: datetime

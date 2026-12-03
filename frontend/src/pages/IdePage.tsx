@@ -211,7 +211,7 @@ export const IdePage: React.FC = () => {
   };
 
   const handleSaveFile = async () => {
-    if (!activeFile) return;
+    if (!activeFile || project?.user_role === 'viewer') return;
     const content = draftContents[activeFile.id] ?? activeFile.content;
     setSaving(true);
     try {
@@ -219,7 +219,8 @@ export const IdePage: React.FC = () => {
         projectId,
         activeFile.id,
         content,
-        `Updated ${activeFile.path}`
+        `Updated ${activeFile.path}`,
+        activeFile.revision
       );
       setFiles((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
       setDirtyFileIds((prev) => {
@@ -239,6 +240,16 @@ export const IdePage: React.FC = () => {
       }
       setToast(`Saved ${updated.path} (Rev ${updated.revision})`);
       setTimeout(() => setToast(null), 2600);
+    } catch (err: any) {
+      if (err?.response?.status === 409) {
+        setToast(
+          'Conflict: a newer revision was saved by a collaborator. Refreshing latest files...'
+        );
+        await loadWorkspace();
+      } else {
+        setToast(err?.response?.data?.detail || 'Failed to save file.');
+      }
+      setTimeout(() => setToast(null), 3500);
     } finally {
       setSaving(false);
     }
@@ -296,6 +307,27 @@ export const IdePage: React.FC = () => {
     setFiles((prev) => [...prev, created]);
     setOpenTabIds((prev) => [...prev, created.id]);
     setActiveFileId(created.id);
+  };
+
+  const handleRenameFile = async (file: ProjectFile, newPath: string) => {
+    const updated = await filesApi.rename(projectId, file.id, newPath);
+    setFiles((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
+    setToast(`Renamed to ${updated.path}`);
+    setTimeout(() => setToast(null), 2400);
+  };
+
+  const handleDeleteFile = async (file: ProjectFile) => {
+    await filesApi.remove(projectId, file.id);
+    setFiles((prev) => prev.filter((f) => f.id !== file.id));
+    setOpenTabIds((prev) => {
+      const next = prev.filter((id) => id !== file.id);
+      if (activeFileId === file.id) {
+        setActiveFileId(next[next.length - 1] || null);
+      }
+      return next;
+    });
+    setToast(`Deleted ${file.path}`);
+    setTimeout(() => setToast(null), 2400);
   };
 
   const handleShareLink = () => {
@@ -490,7 +522,10 @@ export const IdePage: React.FC = () => {
             collaboratorFiles={collaboratorFilesMap}
             onSelectFile={handleSelectFile}
             onCreateFile={handleCreateFile}
+            onRenameFile={handleRenameFile}
+            onDeleteFile={handleDeleteFile}
             onRefresh={loadWorkspace}
+            readOnly={project?.user_role === 'viewer'}
           />
         </div>
 
@@ -572,6 +607,7 @@ export const IdePage: React.FC = () => {
                 language={activeFile.language}
                 userName={displayName}
                 themeMode="terra-dark"
+                readOnly={project?.user_role === 'viewer'}
                 enableYjs={true}
                 onContentChange={(nextVal) => {
                   setDraftContents((prev) => ({

@@ -6,6 +6,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 
 from app.core.supabase_auth import verify_supabase_token, provision_or_sync_user
 from app.db.database import AsyncSessionLocal
+from app.models.file import ProjectFile, FileSnapshot
 from app.models.revision import YjsDocumentState
 from app.services.collab_manager import collab_manager
 from sqlalchemy import select
@@ -67,6 +68,18 @@ async def yjs_document_ws(
                                 project_id=project_uuid,
                                 file_id=file_uuid,
                                 snapshot_b64=snapshot_b64,
+                            )
+                        )
+                    pf_res = await db.execute(select(ProjectFile).where(ProjectFile.id == file_uuid))
+                    pf = pf_res.scalar_one_or_none()
+                    if pf:
+                        db.add(
+                            FileSnapshot(
+                                file_id=pf.id,
+                                revision=pf.revision,
+                                yjs_state=snapshot_b64.encode("ascii"),
+                                text_content=pf.content,
+                                version_hash=pf.content_hash,
                             )
                         )
                     await db.commit()

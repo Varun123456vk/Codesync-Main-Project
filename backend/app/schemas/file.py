@@ -1,5 +1,5 @@
 """
-Pydantic schemas for File operations, revision tracking, and diffs.
+Pydantic schemas for File operations, revision tracking, snapshots, and diffs.
 """
 from uuid import UUID
 from datetime import datetime
@@ -14,7 +14,9 @@ class FileCreate(BaseModel):
 
 
 class FileUpdate(BaseModel):
-    content: str
+    content: Optional[str] = None
+    new_path: Optional[str] = Field(None, min_length=1, max_length=500)
+    path: Optional[str] = Field(None, min_length=1, max_length=500)
     last_known_revision: Optional[int] = None
     change_summary: Optional[str] = None
 
@@ -26,12 +28,14 @@ class FileRename(BaseModel):
 class FileResponse(BaseModel):
     id: UUID
     project_id: UUID
+    name: str
     path: str
     language: str
     content: str
     content_hash: str
     revision: int
-    last_modified_by: Optional[UUID]
+    updated_by: Optional[UUID] = None
+    last_modified_by: Optional[UUID] = None
     last_modified_by_name: Optional[str] = None
     created_at: datetime
     updated_at: datetime

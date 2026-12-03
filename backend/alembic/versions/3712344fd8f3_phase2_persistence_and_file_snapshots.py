@@ -1,15 +1,15 @@
-"""supabase_auth_schema
+"""phase2_persistence_and_file_snapshots
 
-Revision ID: 96f882ddb914
+Revision ID: 3712344fd8f3
 Revises: 
-Create Date: 2026-12-02 18:01:18.792867
+Create Date: 2026-12-03 09:51:32.008267
 """
 from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
 
-revision: str = '96f882ddb914'
+revision: str = '3712344fd8f3'
 down_revision: Union[str, None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -55,16 +55,19 @@ def upgrade() -> None:
     op.create_table('files',
     sa.Column('id', sa.UUID(), nullable=False),
     sa.Column('project_id', sa.UUID(), nullable=False),
+    sa.Column('name', sa.String(length=255), nullable=False),
     sa.Column('path', sa.String(length=500), nullable=False),
     sa.Column('language', sa.String(length=40), nullable=False),
     sa.Column('content', sa.Text(), nullable=False),
     sa.Column('content_hash', sa.String(length=64), nullable=False),
     sa.Column('revision', sa.Integer(), nullable=False),
+    sa.Column('updated_by', sa.UUID(), nullable=True),
     sa.Column('last_modified_by', sa.UUID(), nullable=True),
     sa.Column('created_at', sa.DateTime(timezone=True), nullable=True),
     sa.Column('updated_at', sa.DateTime(timezone=True), nullable=True),
     sa.ForeignKeyConstraint(['last_modified_by'], ['users.id'], ondelete='SET NULL'),
     sa.ForeignKeyConstraint(['project_id'], ['projects.id'], ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['updated_by'], ['users.id'], ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('project_id', 'path', name='uq_project_file_path')
     )
@@ -124,6 +127,19 @@ def upgrade() -> None:
     op.create_index(op.f('ix_debug_sessions_id'), 'debug_sessions', ['id'], unique=False)
     op.create_index(op.f('ix_debug_sessions_project_id'), 'debug_sessions', ['project_id'], unique=False)
     op.create_index(op.f('ix_debug_sessions_user_id'), 'debug_sessions', ['user_id'], unique=False)
+    op.create_table('file_snapshots',
+    sa.Column('id', sa.UUID(), nullable=False),
+    sa.Column('file_id', sa.UUID(), nullable=False),
+    sa.Column('revision', sa.Integer(), nullable=False),
+    sa.Column('yjs_state', sa.LargeBinary(), nullable=True),
+    sa.Column('text_content', sa.Text(), nullable=False),
+    sa.Column('version_hash', sa.String(length=64), nullable=False),
+    sa.Column('saved_at', sa.DateTime(timezone=True), nullable=True),
+    sa.ForeignKeyConstraint(['file_id'], ['files.id'], ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('id')
+    )
+    op.create_index(op.f('ix_file_snapshots_file_id'), 'file_snapshots', ['file_id'], unique=False)
+    op.create_index(op.f('ix_file_snapshots_id'), 'file_snapshots', ['id'], unique=False)
     op.create_table('source_revision_events',
     sa.Column('id', sa.UUID(), nullable=False),
     sa.Column('project_id', sa.UUID(), nullable=False),
@@ -166,6 +182,9 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_source_revision_events_id'), table_name='source_revision_events')
     op.drop_index(op.f('ix_source_revision_events_file_id'), table_name='source_revision_events')
     op.drop_table('source_revision_events')
+    op.drop_index(op.f('ix_file_snapshots_id'), table_name='file_snapshots')
+    op.drop_index(op.f('ix_file_snapshots_file_id'), table_name='file_snapshots')
+    op.drop_table('file_snapshots')
     op.drop_index(op.f('ix_debug_sessions_user_id'), table_name='debug_sessions')
     op.drop_index(op.f('ix_debug_sessions_project_id'), table_name='debug_sessions')
     op.drop_index(op.f('ix_debug_sessions_id'), table_name='debug_sessions')

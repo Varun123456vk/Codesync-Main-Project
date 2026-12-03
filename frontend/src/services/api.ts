@@ -83,7 +83,8 @@ export const filesApi = {
     projectId: string,
     fileId: string,
     content: string,
-    changeSummary?: string
+    changeSummary?: string,
+    lastKnownRevision?: number
   ) =>
     (
       await apiClient.patch<ProjectFile>(
@@ -91,6 +92,16 @@ export const filesApi = {
         {
           content,
           change_summary: changeSummary,
+          last_known_revision: lastKnownRevision,
+        }
+      )
+    ).data,
+  rename: async (projectId: string, fileId: string, newPath: string) =>
+    (
+      await apiClient.patch<ProjectFile>(
+        `/projects/${projectId}/files/${fileId}`,
+        {
+          new_path: newPath,
         }
       )
     ).data,

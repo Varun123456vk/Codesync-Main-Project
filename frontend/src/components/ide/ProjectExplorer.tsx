@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  Edit2,
   FileCode2,
   FilePlus2,
   FileText,
@@ -9,6 +10,7 @@ import {
   FolderOpen,
   RefreshCw,
   Search,
+  Trash2,
 } from 'lucide-react';
 import type { ProjectFile } from '../../types';
 
@@ -20,6 +22,8 @@ interface ProjectExplorerProps {
   collaboratorFiles?: Record<string, string[]>; // filePath -> list of initials
   onSelectFile: (file: ProjectFile) => void;
   onCreateFile?: (path: string) => Promise<void>;
+  onRenameFile?: (file: ProjectFile, newPath: string) => Promise<void>;
+  onDeleteFile?: (file: ProjectFile) => Promise<void>;
   onRefresh?: () => void;
   readOnly?: boolean;
 }
@@ -105,6 +109,8 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({
   collaboratorFiles = {},
   onSelectFile,
   onCreateFile,
+  onRenameFile,
+  onDeleteFile,
   onRefresh,
   readOnly = false,
 }) => {
@@ -115,6 +121,8 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({
   });
   const [creating, setCreating] = useState(false);
   const [newPath, setNewPath] = useState('');
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
 
   const filteredFiles = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -133,6 +141,13 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({
     await onCreateFile(clean);
     setNewPath('');
     setCreating(false);
+  };
+
+  const handleRenameSubmit = async (file: ProjectFile) => {
+    const clean = renameValue.trim();
+    setRenamingId(null);
+    if (!clean || clean === file.path || !onRenameFile) return;
+    await onRenameFile(file, clean);
   };
 
   const renderNode = (node: TreeNode, depth: number) => {
@@ -166,13 +181,35 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({
     const isDirty = dirtyFileIds?.has(file.id);
     const collabs = collaboratorFiles[file.path] || [];
 
+    if (renamingId === file.id) {
+      return (
+        <div
+          key={file.id}
+          style={{ paddingLeft: `${14 + depth * 12}px` }}
+          className="pr-2 py-1"
+        >
+          <input
+            type="text"
+            autoFocus
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            onBlur={() => handleRenameSubmit(file)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleRenameSubmit(file);
+              if (e.key === 'Escape') setRenamingId(null);
+            }}
+            className="w-full px-2 py-0.5 rounded bg-white border border-[#4A7C59] text-[12px] focus:outline-none"
+          />
+        </div>
+      );
+    }
+
     return (
-      <button
+      <div
         key={file.id}
-        type="button"
-        onClick={() => onSelectFile(file)}
         style={{ paddingLeft: `${14 + depth * 12}px` }}
-        className={`w-full flex items-center justify-between gap-1.5 pr-2 py-1.5 text-[12.5px] rounded-md transition-colors cursor-pointer ${
+        onClick={() => onSelectFile(file)}
+        className={`group w-full flex items-center justify-between gap-1.5 pr-1.5 py-1.5 text-[12.5px] rounded-md transition-colors cursor-pointer ${
           isActive
             ? 'bg-[#E3EDE6] text-[#242821] font-semibold'
             : 'text-[#4E5149] hover:bg-[#EAE3D6]'
@@ -188,19 +225,48 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({
             />
           )}
         </div>
-        {collabs.length > 0 && (
-          <div className="flex items-center gap-1 shrink-0">
-            {collabs.slice(0, 2).map((init) => (
-              <span
-                key={init}
-                className="px-1 py-[1px] rounded bg-[#CBEAD2] text-[#24422E] text-[9px] font-bold"
-              >
-                {init}
-              </span>
-            ))}
-          </div>
-        )}
-      </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {!readOnly && onRenameFile && (
+            <button
+              type="button"
+              title="Rename File"
+              onClick={(e) => {
+                e.stopPropagation();
+                setRenamingId(file.id);
+                setRenameValue(file.path);
+              }}
+              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[#D8CFC1] text-[#5C5E56] cursor-pointer"
+            >
+              <Edit2 size={11} />
+            </button>
+          )}
+          {!readOnly && onDeleteFile && (
+            <button
+              type="button"
+              title="Delete File"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDeleteFile(file);
+              }}
+              className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-[#FDECEB] text-[#C84C45] cursor-pointer"
+            >
+              <Trash2 size={11} />
+            </button>
+          )}
+          {collabs.length > 0 && (
+            <div className="flex items-center gap-1">
+              {collabs.slice(0, 2).map((init) => (
+                <span
+                  key={init}
+                  className="px-1 py-[1px] rounded bg-[#CBEAD2] text-[#24422E] text-[9px] font-bold"
+                >
+                  {init}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     );
   };
 
@@ -280,7 +346,7 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({
 
       <div className="px-3 py-2 border-t border-[#E6DED1] text-[11px] font-mono-code text-[#6F7169] flex items-center justify-between">
         <span>{files.length} files</span>
-        <span>CRDT Ready</span>
+        <span>{readOnly ? 'Read-Only' : 'CRDT Ready'}</span>
       </div>
     </div>
   );

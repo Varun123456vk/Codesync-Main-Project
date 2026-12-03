@@ -91,6 +91,11 @@ async def test_project_crud_and_permissions(monkeypatch):
         project = res.json()
         pid = project["id"]
 
+        # 1. Verify project appears in owner's and viewer's project lists (persisted)
+        owner_list = await client.get("/api/projects", headers=owner_headers)
+        assert owner_list.status_code == 200
+        assert any(p["id"] == pid for p in owner_list.json())
+
         dup = await client.post(
             "/api/projects",
             headers=owner_headers,
@@ -101,6 +106,10 @@ async def test_project_crud_and_permissions(monkeypatch):
         outsider_get = await client.get(f"/api/projects/{pid}", headers=outsider_headers)
         assert outsider_get.status_code == 403
 
+        # Unauthenticated access rejected
+        unauth_get = await client.get(f"/api/projects/{pid}")
+        assert unauth_get.status_code == 401
+
         mem_upd = await client.patch(
             f"/api/projects/{pid}/members/{viewer_user['id']}",
             headers=owner_headers,
@@ -109,12 +118,75 @@ async def test_project_crud_and_permissions(monkeypatch):
         assert mem_upd.status_code == 200
         assert mem_upd.json()["role"] == "viewer"
 
+        # Viewer can read project & files, but cannot create/edit/delete files or update project
+        viewer_files = await client.get(f"/api/projects/{pid}/files", headers=viewer_headers)
+        assert viewer_files.status_code == 200
+        assert len(viewer_files.json()) >= 1
+
         viewer_create_file = await client.post(
             f"/api/projects/{pid}/files",
             headers=viewer_headers,
             json={"path": "src/blocked.py", "content": "print(1)\n"},
         )
         assert viewer_create_file.status_code == 403
+
+        viewer_patch_proj = await client.patch(
+            f"/api/projects/{pid}",
+            headers=viewer_headers,
+            json={"description": "Blocked"},
+        )
+        assert viewer_patch_proj.status_code == 403
+
+        # File CRUD: create, edit, stale conflict check, rename, persist, delete
+        cf = await client.post(
+            f"/api/projects/{pid}/files",
+            headers=owner_headers,
+            json={"path": "src/helper.py", "content": "def add(a, b): return a + b\n"},
+        )
+        assert cf.status_code == 201, cf.text
+        created_file = cf.json()
+        assert created_file["name"] == "helper.py"
+        assert created_file["updated_by"] is not None
+
+        ef = await client.patch(
+            f"/api/projects/{pid}/files/{created_file['id']}",
+            headers=owner_headers,
+            json={
+                "content": "def add(a, b): return a + b + 0\n",
+                "last_known_revision": created_file["revision"],
+            },
+        )
+        assert ef.status_code == 200
+        edited_file = ef.json()
+        assert edited_file["revision"] > created_file["revision"]
+
+        # Stale last_known_revision must return 409 Conflict
+        stale_ef = await client.patch(
+            f"/api/projects/{pid}/files/{created_file['id']}",
+            headers=owner_headers,
+            json={
+                "content": "stale overwrite",
+                "last_known_revision": created_file["revision"],
+            },
+        )
+        assert stale_ef.status_code == 409
+
+        # Rename file
+        rf = await client.patch(
+            f"/api/projects/{pid}/files/{created_file['id']}",
+            headers=owner_headers,
+            json={"new_path": "src/math_utils.py"},
+        )
+        assert rf.status_code == 200
+        assert rf.json()["path"] == "src/math_utils.py"
+        assert rf.json()["name"] == "math_utils.py"
+
+        # Delete file
+        df = await client.delete(
+            f"/api/projects/{pid}/files/{created_file['id']}",
+            headers=owner_headers,
+        )
+        assert df.status_code == 204
 
         patch_res = await client.patch(
             f"/api/projects/{pid}",
@@ -123,6 +195,12 @@ async def test_project_crud_and_permissions(monkeypatch):
         )
         assert patch_res.status_code == 200
         assert patch_res.json()["description"] == "Updated description"
+
+        # Verify persistence across a fresh AsyncClient (simulating refresh)
+        async with AsyncClient(transport=transport, base_url="http://test") as fresh_client:
+            persisted = await fresh_client.get(f"/api/projects/{pid}", headers=owner_headers)
+            assert persisted.status_code == 200
+            assert persisted.json()["description"] == "Updated description"
 
         del_res = await client.delete(f"/api/projects/{pid}", headers=owner_headers)
         assert del_res.status_code == 204
