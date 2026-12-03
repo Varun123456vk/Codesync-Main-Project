@@ -135,6 +135,8 @@ export interface ProjectMember {
   username: string;
   email: string;
   role: MemberRole;
+  invited_by?: string | null;
+  invited_by_name?: string | null;
   status: string;
   last_active?: string | null;
   joined_at: string;
@@ -144,13 +146,33 @@ export interface Invitation {
   id: string;
   project_id?: string | null;
   project_name?: string | null;
+  owner_name?: string | null;
   email: string;
+  invited_email: string;
   role: MemberRole;
-  status: string;
+  assigned_role: MemberRole;
+  status: 'pending' | 'accepted' | 'declined' | 'expired' | 'revoked' | string;
   invited_by: string;
   invited_by_name?: string | null;
+  accepted_at?: string | null;
   created_at: string;
   expires_at?: string | null;
+  invite_url?: string | null;
+  email_dispatched?: boolean;
+}
+
+export interface InvitationPreview {
+  id: string;
+  project_id?: string | null;
+  project_name: string;
+  owner_name: string;
+  invited_email: string;
+  assigned_role: MemberRole;
+  status: string;
+  expires_at?: string | null;
+  email_matches: boolean;
+  can_accept: boolean;
+  reason?: string | null;
 }
 
 export interface TeamMemberAggregate {

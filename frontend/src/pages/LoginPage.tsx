@@ -1,5 +1,10 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import {
+  buildAuthRouteWithRedirect,
+  consumePostAuthRedirect,
+  persistRedirectForOAuth,
+} from '../utils/authRedirect';
 import {
   ArrowRight,
   Bug,
@@ -22,6 +27,7 @@ import { Modal, PrimaryButton, SecondaryButton } from '../components/common/Terr
 export const LoginPage: React.FC = () => {
   const { signIn, signInWithGoogle, signInWithGitHub, authError } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -58,7 +64,7 @@ export const LoginPage: React.FC = () => {
     setLoading(true);
     try {
       await signIn(email.trim(), password);
-      navigate('/dashboard');
+      navigate(consumePostAuthRedirect(location.search), { replace: true });
     } catch (err: any) {
       const msg = err?.message || '';
       if (msg.toLowerCase().includes('email not confirmed')) {
@@ -85,6 +91,7 @@ export const LoginPage: React.FC = () => {
       return;
     }
     setGoogleLoading(true);
+    persistRedirectForOAuth(location.search);
     try {
       await signInWithGoogle();
     } catch (err: any) {
@@ -110,6 +117,7 @@ export const LoginPage: React.FC = () => {
 
   const handleGitHubLogin = async (includePrivateRepos: boolean) => {
     setGithubLoading(true);
+    persistRedirectForOAuth(location.search);
     try {
       await signInWithGitHub(includePrivateRepos);
     } catch (err: any) {
@@ -392,7 +400,7 @@ export const LoginPage: React.FC = () => {
               <p className="mt-5 text-center text-[12.5px] text-[#6F7169]">
                 Don&apos;t have an organization workspace?{' '}
                 <Link
-                  to="/register"
+                  to={buildAuthRouteWithRedirect('/register', location.search)}
                   className="font-semibold text-[#4A7C59] hover:underline"
                 >
                   Create account

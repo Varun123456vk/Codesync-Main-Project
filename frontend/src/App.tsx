@@ -10,6 +10,8 @@ import { TeamWorkspacePage } from './pages/TeamWorkspacePage';
 import { IdePage } from './pages/IdePage';
 import { DebugWorkspacePage } from './pages/DebugWorkspacePage';
 import { ChangesPage } from './pages/ChangesPage';
+import { InvitationAcceptPage } from './pages/InvitationAcceptPage';
+import { getRedirectFromSearch } from './utils/authRedirect';
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
   children,
@@ -43,7 +45,8 @@ const PublicOnlyRoute: React.FC<{ children: React.ReactNode }> = ({
     );
   }
   if (isAuthenticated) {
-    return <Navigate to="/dashboard" replace />;
+    const safeTarget = getRedirectFromSearch(window.location.search);
+    return <Navigate to={safeTarget} replace />;
   }
   return <>{children}</>;
 };
@@ -71,6 +74,8 @@ export function App() {
           />
           <Route path="/auth/callback" element={<AuthCallbackPage />} />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/invitations/accept" element={<InvitationAcceptPage />} />
+          <Route path="/invitations/:invitationId" element={<InvitationAcceptPage />} />
           <Route
             path="/dashboard"
             element={

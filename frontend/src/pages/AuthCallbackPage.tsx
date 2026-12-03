@@ -5,6 +5,10 @@ import { authService } from '../services/authService';
 import { githubApi } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
+import {
+  buildAuthRouteWithRedirect,
+  consumePostAuthRedirect,
+} from '../utils/authRedirect';
 
 export const AuthCallbackPage: React.FC = () => {
   const navigate = useNavigate();
@@ -25,7 +29,7 @@ export const AuthCallbackPage: React.FC = () => {
           // Dashboard displays sync status or reconnect prompt if GitHub sync failed
         }
       }
-      navigate('/dashboard', { replace: true });
+      navigate(consumePostAuthRedirect(window.location.search), { replace: true });
     };
 
     const finalizeAuth = async () => {
@@ -76,7 +80,7 @@ export const AuthCallbackPage: React.FC = () => {
             </h1>
             <p className="text-[13px] text-[#6F7169]">{error}</p>
             <Link
-              to="/login"
+              to={buildAuthRouteWithRedirect('/login', window.location.search)}
               className="inline-flex items-center justify-center px-5 py-2.5 rounded-[10px] bg-[#4A7C59] text-white text-[13px] font-medium hover:bg-[#3D684A]"
             >
               Return to Sign In

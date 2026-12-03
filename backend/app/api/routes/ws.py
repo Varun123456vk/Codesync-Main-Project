@@ -163,7 +163,7 @@ async def yjs_document_ws(
         await websocket.close(code=4403)
         return
 
-    await collab_manager.connect_doc(room_id, websocket)
+    await collab_manager.connect_doc(room_id, websocket, user_id=yjs_user_id)
     persist_task: asyncio.Task | None = None
 
     async def _debounced_persist() -> None:

@@ -269,6 +269,9 @@ def test_phase7_code_change_awareness_workflow(monkeypatch):
             },
         ).json()
         pid = proj["id"]
+        b_invs = client.get("/api/invitations/me", headers=h_b).json()
+        b_inv_id = next(i["id"] for i in b_invs if i["project_id"] == pid)
+        assert client.post(f"/api/invitations/{b_inv_id}/accept", headers=h_b).status_code == 200
 
         # Other unrelated project owned by User C (must never see Developer A's notifications)
         proj_c = client.post(

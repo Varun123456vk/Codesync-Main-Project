@@ -15,11 +15,21 @@ from app.models.project import Project
 from app.models.file import ProjectFile, FileSnapshot, compute_sha256, filename_from_path
 from app.models.invitation import Invitation
 from app.models.revision import SourceRevisionEvent
+from app.services.collab_manager import collab_manager
+from app.services.invitation_service import (
+    create_or_refresh_project_invitation,
+    expire_if_needed,
+    generate_invitation_token,
+    send_invitation_email,
+    build_invite_url,
+    serialize_invitation,
+)
 from app.schemas.project import (
     ProjectCreate,
     ProjectUpdate,
     ProjectResponse,
     CollaboratorBrief,
+    OwnershipTransferRequest,
     ProjectMemberAdd,
     ProjectMemberUpdate,
     ProjectMemberResponse,
@@ -222,25 +232,18 @@ async def create_project(
         )
 
     seen_invite_emails: set[str] = set()
-    added_member_ids: set[UUID] = {current_user.id}
     for raw_email in project_in.invite_emails:
         clean_email = raw_email.strip().lower()
         if not clean_email or clean_email in seen_invite_emails or clean_email == current_user.email.lower():
             continue
         seen_invite_emails.add(clean_email)
-        user_res = await db.execute(select(User).where(func.lower(User.email) == clean_email))
-        invited_user = user_res.scalar_one_or_none()
-        if invited_user and invited_user.id not in added_member_ids:
-            db.add(ProjectMember(project_id=project.id, user_id=invited_user.id, role=MemberRole.EDITOR))
-            added_member_ids.add(invited_user.id)
-        db.add(
-            Invitation(
-                project_id=project.id,
-                email=clean_email,
-                role=MemberRole.EDITOR,
-                status="accepted" if invited_user else "pending",
-                invited_by=current_user.id,
-            )
+        await create_or_refresh_project_invitation(
+            project=project,
+            invited_email_raw=clean_email,
+            assigned_role=MemberRole.EDITOR,
+            invited_by_user=current_user,
+            db=db,
+            allow_existing_pending_refresh=False,
         )
 
     await db.commit()
@@ -297,7 +300,9 @@ async def list_project_members(
 ):
     await verify_project_access(project_id, current_user, db, MemberRole.VIEWER)
     result = await db.execute(
-        select(ProjectMember).options(selectinload(ProjectMember.user)).where(ProjectMember.project_id == project_id)
+        select(ProjectMember)
+        .options(selectinload(ProjectMember.user), selectinload(ProjectMember.inviter))
+        .where(ProjectMember.project_id == project_id)
     )
     members = result.scalars().all()
     return [
@@ -308,12 +313,49 @@ async def list_project_members(
             username=m.user.username,
             email=m.user.email,
             role=m.role,
+            invited_by=m.invited_by,
+            invited_by_name=(m.inviter.name or m.inviter.username) if m.inviter else None,
             status=m.user.status,
             last_active=m.user.last_active,
             joined_at=m.joined_at,
         )
         for m in members
         if m.user
+    ]
+
+
+@router.get("/{project_id}/invitations", response_model=List[InvitationResponse])
+async def list_project_invitations(
+    project_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    project = await verify_project_access(project_id, current_user, db, MemberRole.ADMIN)
+    owner_res = await db.execute(select(User).where(User.id == project.owner_id))
+    owner = owner_res.scalar_one_or_none()
+    owner_name = (owner.name or owner.username) if owner else None
+
+    res = await db.execute(
+        select(Invitation)
+        .options(selectinload(Invitation.inviter))
+        .where(Invitation.project_id == project_id)
+        .order_by(Invitation.created_at.desc())
+    )
+    invs = res.scalars().all()
+    changed = False
+    for inv in invs:
+        if expire_if_needed(inv):
+            changed = True
+    if changed:
+        await db.commit()
+
+    return [
+        serialize_invitation(
+            inv,
+            project_name=project.name,
+            owner_name=owner_name,
+        )
+        for inv in invs
     ]
 
 
@@ -325,52 +367,98 @@ async def invite_to_project(
     db: AsyncSession = Depends(get_db),
 ):
     project = await verify_project_access(project_id, current_user, db, MemberRole.ADMIN)
-    if invite_in.role == MemberRole.OWNER:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Project ownership cannot be assigned via invitation.",
-        )
-    clean_email = invite_in.email.strip().lower()
-    user_res = await db.execute(select(User).where(func.lower(User.email) == clean_email))
-    invited_user = user_res.scalar_one_or_none()
-    if invited_user:
-        if invited_user.id == project.owner_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="User is already the project owner.",
-            )
-        existing_mem = await db.execute(
-            select(ProjectMember).where(
-                ProjectMember.project_id == project_id,
-                ProjectMember.user_id == invited_user.id,
-            )
-        )
-        if not existing_mem.scalar_one_or_none():
-            db.add(ProjectMember(project_id=project_id, user_id=invited_user.id, role=invite_in.role))
-        project.visibility = "shared"
-
-    inv = Invitation(
-        project_id=project_id,
-        email=clean_email,
-        role=invite_in.role,
-        status="accepted" if invited_user else "pending",
-        invited_by=current_user.id,
+    owner_res = await db.execute(select(User).where(User.id == project.owner_id))
+    owner = owner_res.scalar_one_or_none()
+    inv, invite_url, dispatched = await create_or_refresh_project_invitation(
+        project=project,
+        invited_email_raw=str(invite_in.email),
+        assigned_role=invite_in.role,
+        invited_by_user=current_user,
+        db=db,
     )
-    db.add(inv)
     await db.commit()
     await db.refresh(inv)
-    return InvitationResponse(
-        id=inv.id,
-        project_id=inv.project_id,
+    return serialize_invitation(
+        inv,
         project_name=project.name,
-        email=inv.email,
-        role=inv.role,
-        status=inv.status,
-        invited_by=inv.invited_by,
+        owner_name=(owner.name or owner.username) if owner else None,
         invited_by_name=current_user.name or current_user.username,
-        created_at=inv.created_at,
-        expires_at=inv.expires_at,
+        invite_url=invite_url,
+        email_dispatched=dispatched,
     )
+
+
+@router.post("/{project_id}/invitations/{invitation_id}/resend", response_model=InvitationResponse)
+async def resend_project_invitation(
+    project_id: UUID,
+    invitation_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    project = await verify_project_access(project_id, current_user, db, MemberRole.ADMIN)
+    res = await db.execute(
+        select(Invitation)
+        .options(selectinload(Invitation.inviter))
+        .where(Invitation.id == invitation_id, Invitation.project_id == project_id)
+    )
+    inv = res.scalar_one_or_none()
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found")
+    if inv.status == "accepted":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invitation has already been accepted")
+
+    from datetime import datetime, timedelta, timezone
+
+    raw_token, token_hash = generate_invitation_token()
+    inv.status = "pending"
+    inv.invitation_token_hash = token_hash
+    inv.expires_at = datetime.now(timezone.utc) + timedelta(days=7)
+    inv.invited_by = current_user.id
+    invite_url = build_invite_url(raw_token)
+    dispatched = await send_invitation_email(
+        inv.invited_email,
+        project.name,
+        current_user.name or current_user.username,
+        inv.assigned_role.value,
+        invite_url,
+    )
+    await db.commit()
+    await db.refresh(inv)
+    return serialize_invitation(
+        inv,
+        project_name=project.name,
+        invited_by_name=current_user.name or current_user.username,
+        invite_url=invite_url,
+        email_dispatched=dispatched,
+    )
+
+
+@router.delete("/{project_id}/invitations/{invitation_id}", response_model=InvitationResponse)
+async def revoke_project_invitation(
+    project_id: UUID,
+    invitation_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    project = await verify_project_access(project_id, current_user, db, MemberRole.ADMIN)
+    res = await db.execute(
+        select(Invitation)
+        .options(selectinload(Invitation.inviter))
+        .where(Invitation.id == invitation_id, Invitation.project_id == project_id)
+    )
+    inv = res.scalar_one_or_none()
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found")
+    if inv.status == "accepted":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Accepted invitations cannot be revoked. Remove the project member instead.",
+        )
+    inv.status = "revoked"
+    inv.invitation_token_hash = None
+    await db.commit()
+    await db.refresh(inv)
+    return serialize_invitation(inv, project_name=project.name)
 
 
 @router.patch("/{project_id}/members/{member_id}", response_model=ProjectMemberResponse)
@@ -436,6 +524,53 @@ async def remove_member(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot remove project owner")
     if member.role == MemberRole.ADMIN and project.owner_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only project owner can remove an admin")
+    removed_uid = str(member.user_id)
     await db.delete(member)
     await db.commit()
+    await collab_manager.kick_user_from_project(str(project_id), removed_uid)
     return None
+
+
+@router.post("/{project_id}/transfer-ownership", response_model=ProjectResponse)
+async def transfer_project_ownership(
+    project_id: UUID,
+    payload: OwnershipTransferRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    project = await verify_project_access(project_id, current_user, db, MemberRole.OWNER)
+    if project.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project owner can transfer ownership.")
+    if payload.new_owner_user_id == current_user.id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You are already the project owner.")
+
+    target_res = await db.execute(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == payload.new_owner_user_id,
+        )
+    )
+    target_member = target_res.scalar_one_or_none()
+    if not target_member:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Ownership can only be transferred to an accepted collaborator of this project.",
+        )
+
+    prev_res = await db.execute(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == current_user.id,
+        )
+    )
+    prev_member = prev_res.scalar_one_or_none()
+    if prev_member:
+        prev_member.role = MemberRole.ADMIN
+    else:
+        db.add(ProjectMember(project_id=project_id, user_id=current_user.id, role=MemberRole.ADMIN))
+
+    target_member.role = MemberRole.OWNER
+    project.owner_id = payload.new_owner_user_id
+    await db.commit()
+    await db.refresh(project)
+    return await _serialize_project(project, db, current_user.id)

@@ -1,7 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
+  ArrowLeftRight,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   FolderOpen,
   Mail,
   MoreVertical,
@@ -9,10 +13,13 @@ import {
   UserPlus,
   Users,
   Radio,
+  RefreshCw,
   Trash2,
   Eye,
   Edit3,
+  X,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { projectsApi, teamApi } from '../services/api';
 import type {
   Invitation,
@@ -21,19 +28,34 @@ import type {
   TeamMemberAggregate,
 } from '../types';
 import { WorkspaceShell } from '../components/layout/WorkspaceShell';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
+import { InviteCollaboratorModal } from '../components/common/InviteCollaboratorModal';
 import {
   Avatar,
-  Modal,
   PrimaryButton,
   SearchInput,
-  SecondaryButton,
   StatisticsCard,
   StatusBadge,
 } from '../components/common/TerraUI';
 
+function formatShortDate(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
 export const TeamWorkspacePage: React.FC = () => {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+
   const [members, setMembers] = useState<TeamMemberAggregate[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [incomingInvites, setIncomingInvites] = useState<Invitation[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [sharedCount, setSharedCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -43,12 +65,19 @@ export const TeamWorkspacePage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'all' | 'Online' | 'Away' | 'Offline'>('all');
   const [selectedMember, setSelectedMember] = useState<TeamMemberAggregate | null>(null);
 
-  // Invite modal state
+  // Invite & confirmation dialogs state
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState<MemberRole>('editor');
-  const [inviteProjectId, setInviteProjectId] = useState<string>('');
-  const [inviteBusy, setInviteBusy] = useState(false);
+  const [resendInviteLink, setResendInviteLink] = useState<Invitation | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [incomingBusyId, setIncomingBusyId] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    danger: boolean;
+    run: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -56,23 +85,27 @@ export const TeamWorkspacePage: React.FC = () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [teamRes, invRes, projRes] = await Promise.all([
+      const [teamRes, invRes, projRes, myInvRes] = await Promise.all([
         teamApi.workspace(),
         teamApi.invitations(),
         projectsApi.list(),
+        teamApi.myInvitations().catch(() => [] as Invitation[]),
       ]);
       setMembers(teamRes.members);
       setSharedCount(teamRes.shared_projects_count);
       setInvitations(invRes);
+      setIncomingInvites(myInvRes.filter((i) => i.status === 'pending'));
       setProjects(projRes);
-      if (projRes.length > 0 && !inviteProjectId) {
-        setInviteProjectId(projRes[0].id);
-      }
-      if (teamRes.members.length > 0 && !selectedMember) {
-        const sarah = teamRes.members.find((m) =>
-          m.name.toLowerCase().includes('sarah')
-        );
-        setSelectedMember(sarah || teamRes.members[0]);
+      if (teamRes.members.length > 0) {
+        setSelectedMember((prev) => {
+          if (prev) {
+            const refreshed = teamRes.members.find((m) => m.user_id === prev.user_id);
+            if (refreshed) return refreshed;
+          }
+          return teamRes.members[0];
+        });
+      } else {
+        setSelectedMember(null);
       }
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.detail || 'Failed to load workspace members and invitations.');
@@ -100,79 +133,175 @@ export const TeamWorkspacePage: React.FC = () => {
   }, [members, searchQuery, roleFilter, statusFilter]);
 
   const pendingInvitations = invitations.filter((i) => i.status === 'pending');
+  const acceptedInvitations = invitations.filter((i) => i.status === 'accepted');
   const onlineNowCount = members.filter((m) => m.status === 'Online').length;
 
-  const handleSendInvite = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inviteEmail.trim()) return;
-    setInviteBusy(true);
+  const manageableProjects = useMemo(
+    () =>
+      projects.filter(
+        (p) =>
+          p.user_role === 'owner' ||
+          p.user_role === 'admin' ||
+          p.owner_id === user?.id
+      ),
+    [projects, user?.id]
+  );
+
+  const ownedProjectsById = useMemo(() => {
+    const map = new Map<string, Project>();
+    projects.forEach((p) => {
+      if (p.user_role === 'owner' || p.owner_id === user?.id) {
+        map.set(p.id, p);
+      }
+    });
+    return map;
+  }, [projects, user?.id]);
+
+  const handleAcceptIncoming = async (inv: Invitation) => {
+    setIncomingBusyId(inv.id);
     try {
-      await teamApi.createInvitation(
-        inviteEmail.trim(),
-        inviteRole,
-        inviteProjectId || null
-      );
-      setInviteEmail('');
-      setInviteOpen(false);
-      setFeedback(`Invitation sent to ${inviteEmail.trim()}.`);
+      await teamApi.acceptInvitation(inv.id);
+      setFeedback(`Accepted invitation to ${inv.project_name || 'project'}.`);
       await loadAll();
+      navigate(`/projects/${inv.project_id}/ide`);
     } catch (err: any) {
-      setErrorMsg(err?.response?.data?.detail || 'Failed to send collaborator invitation.');
+      setErrorMsg(err?.response?.data?.detail || 'Failed to accept invitation.');
     } finally {
-      setInviteBusy(false);
+      setIncomingBusyId(null);
     }
   };
 
-  const handleResend = async (id: string) => {
+  const handleDeclineIncoming = async (inv: Invitation) => {
+    setIncomingBusyId(inv.id);
     try {
-      await teamApi.resendInvitation(id);
-      setFeedback('Invitation resent.');
+      await teamApi.declineInvitation(inv.id);
+      setIncomingInvites((prev) => prev.filter((item) => item.id !== inv.id));
+      setFeedback(`Declined invitation to ${inv.project_name || 'project'}.`);
+    } catch (err: any) {
+      setErrorMsg(err?.response?.data?.detail || 'Failed to decline invitation.');
+    } finally {
+      setIncomingBusyId(null);
+    }
+  };
+
+  const handleResend = async (inv: Invitation) => {
+    try {
+      const updated = inv.project_id
+        ? await projectsApi.resendInvitation(inv.project_id, inv.id)
+        : await teamApi.resendInvitation(inv.id);
+      setResendInviteLink(updated);
+      setCopiedLink(false);
+      setFeedback(
+        `Fresh single-use invitation generated for ${updated.invited_email || updated.email}.`
+      );
       await loadAll();
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.detail || 'Failed to resend invitation.');
     }
   };
 
-  const handleCancel = async (id: string) => {
-    try {
-      await teamApi.cancelInvitation(id);
-      setFeedback('Invitation cancelled.');
-      await loadAll();
-    } catch (err: any) {
-      setErrorMsg(err?.response?.data?.detail || 'Failed to cancel invitation.');
-    }
+  const handleRequestRevoke = (inv: Invitation) => {
+    const recipient = inv.invited_email || inv.email;
+    setConfirmState({
+      title: 'Revoke Pending Invitation',
+      description: `Revoking the invitation for ${recipient} immediately invalidates its single-use invitation token so they can no longer join ${inv.project_name || 'the project'}.`,
+      confirmLabel: 'Revoke Invitation',
+      danger: true,
+      run: async () => {
+        if (inv.project_id) {
+          await projectsApi.revokeInvitation(inv.project_id, inv.id);
+        } else {
+          await teamApi.cancelInvitation(inv.id);
+        }
+        setFeedback(`Invitation for ${recipient} revoked.`);
+        await loadAll();
+      },
+    });
+  };
+
+  const applyRoleChange = async (member: TeamMemberAggregate, nextRole: MemberRole) => {
+    await Promise.all(
+      member.projects.map((p) =>
+        projectsApi.updateMemberRole(p.project_id, member.user_id, nextRole)
+      )
+    );
+    setFeedback(`Updated role for ${member.name} to ${nextRole}.`);
+    await loadAll();
   };
 
   const handleChangeMemberRole = async (
     member: TeamMemberAggregate,
     nextRole: MemberRole
   ) => {
-    if (!member.projects.length) return;
+    if (!member.projects.length || member.role === nextRole) return;
+    const isImportantChange = nextRole === 'admin' || member.role === 'admin';
+    if (isImportantChange) {
+      setConfirmState({
+        title: `Change Role to ${nextRole.toUpperCase()}`,
+        description: `Changing ${member.name}'s role from ${member.role} to ${nextRole} updates member & invitation management privileges across shared projects.`,
+        confirmLabel: 'Confirm Role Change',
+        danger: false,
+        run: async () => {
+          await applyRoleChange(member, nextRole);
+        },
+      });
+      return;
+    }
     try {
-      await Promise.all(
-        member.projects.map((p) =>
-          projectsApi.updateMemberRole(p.project_id, member.user_id, nextRole)
-        )
-      );
-      setFeedback(`Updated role for ${member.name} to ${nextRole}.`);
-      await loadAll();
+      await applyRoleChange(member, nextRole);
     } catch (err: any) {
       setErrorMsg(err?.response?.data?.detail || `Failed to update role for ${member.name}.`);
     }
   };
 
-  const handleRemoveMember = async (member: TeamMemberAggregate) => {
+  const handleRequestRemoveMember = (member: TeamMemberAggregate) => {
+    setConfirmState({
+      title: 'Remove Project Collaborator',
+      description: `Removing ${member.name} (${member.email}) immediately revokes their project access and closes any live WebSocket collaboration rooms.`,
+      confirmLabel: 'Remove Member',
+      danger: true,
+      run: async () => {
+        await Promise.all(
+          member.projects.map((p) =>
+            projectsApi.removeMember(p.project_id, member.user_id)
+          )
+        );
+        setSelectedMember(null);
+        setFeedback(`Removed ${member.name} from shared projects.`);
+        await loadAll();
+      },
+    });
+  };
+
+  const handleRequestTransferOwnership = (
+    projectId: string,
+    projectName: string,
+    member: TeamMemberAggregate
+  ) => {
+    setConfirmState({
+      title: 'Transfer Project Ownership',
+      description: `Transfer ownership of "${projectName}" to ${member.name} (${member.email})? Your own role on that project will change to Admin, and only the new owner can delete or transfer it again.`,
+      confirmLabel: 'Transfer Ownership',
+      danger: true,
+      run: async () => {
+        await projectsApi.transferOwnership(projectId, member.user_id);
+        setFeedback(`Transferred ownership of "${projectName}" to ${member.name}.`);
+        await loadAll();
+      },
+    });
+  };
+
+  const executeConfirmAction = async () => {
+    if (!confirmState) return;
+    setConfirmBusy(true);
     try {
-      await Promise.all(
-        member.projects.map((p) =>
-          projectsApi.removeMember(p.project_id, member.user_id)
-        )
-      );
-      setSelectedMember(null);
-      setFeedback(`Removed ${member.name} from shared projects.`);
-      await loadAll();
+      await confirmState.run();
+      setConfirmState(null);
     } catch (err: any) {
-      setErrorMsg(err?.response?.data?.detail || `Failed to remove ${member.name}.`);
+      setErrorMsg(err?.response?.data?.detail || 'Requested action could not be completed.');
+      setConfirmState(null);
+    } finally {
+      setConfirmBusy(false);
     }
   };
 
@@ -196,11 +325,95 @@ export const TeamWorkspacePage: React.FC = () => {
           </p>
         </div>
 
-        <PrimaryButton type="button" onClick={() => setInviteOpen(true)}>
+        <PrimaryButton
+          type="button"
+          disabled={manageableProjects.length === 0}
+          onClick={() => setInviteOpen(true)}
+        >
           <UserPlus size={15} />
-          <span>Invite Members</span>
+          <span>Invite Collaborator</span>
         </PrimaryButton>
       </div>
+
+      {resendInviteLink?.invite_url && (
+        <div className="mt-4 px-4 py-3 rounded-[12px] bg-[#FAF6F0] border border-[#DFD6C5] text-[12.5px] flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0 flex-1">
+            <div className="font-semibold text-[#242821]">
+              Fresh Single-Use Link for {resendInviteLink.invited_email || resendInviteLink.email}
+            </div>
+            <div className="font-mono-code text-[11px] text-[#5C5E56] truncate">
+              {resendInviteLink.invite_url}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(resendInviteLink.invite_url || '');
+                setCopiedLink(true);
+                setTimeout(() => setCopiedLink(false), 2000);
+              }}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[8px] bg-[#4A7C59] text-white text-[12px] font-medium cursor-pointer"
+            >
+              <Copy size={12} /> {copiedLink ? 'Copied' : 'Copy Link'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setResendInviteLink(null)}
+              className="px-2 py-1 text-[12px] text-[#6F7169] hover:text-[#242821] cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {incomingInvites.length > 0 && (
+        <div className="mt-4 rounded-[14px] bg-[#FAF6F0] border border-[#DFD6C5] p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[13px] font-semibold text-[#242821] inline-flex items-center gap-2">
+              <Mail size={15} className="text-[#4A7C59]" />
+              My Incoming Project Invitations ({incomingInvites.length})
+            </span>
+          </div>
+          <div className="space-y-2">
+            {incomingInvites.map((inv) => (
+              <div
+                key={inv.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-white border border-[#E6DED1] px-3.5 py-2.5"
+              >
+                <div className="text-[12.5px]">
+                  <span className="font-semibold text-[#242821]">
+                    {inv.project_name || 'CodeSync Project'}
+                  </span>{' '}
+                  <span className="text-[#6F7169]">
+                    • Assigned role: <strong className="capitalize">{inv.assigned_role || inv.role}</strong>
+                    {inv.owner_name ? ` • Owner: ${inv.owner_name}` : ''}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={incomingBusyId === inv.id}
+                    onClick={() => handleDeclineIncoming(inv)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#FAF6F0] text-[12px] font-medium text-[#6F7169] cursor-pointer"
+                  >
+                    <X size={13} /> Decline
+                  </button>
+                  <button
+                    type="button"
+                    disabled={incomingBusyId === inv.id}
+                    onClick={() => handleAcceptIncoming(inv)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[8px] bg-[#4A7C59] hover:bg-[#3E6A4B] text-[12px] font-medium text-white cursor-pointer"
+                  >
+                    <Check size={13} /> Accept
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {feedback && (
         <div className="mt-4 px-4 py-2.5 rounded-[10px] bg-[#E5F3E9] border border-[#CBEAD2] text-[#2F6340] text-[13px] flex items-center justify-between">
@@ -365,7 +578,10 @@ export const TeamWorkspacePage: React.FC = () => {
                             <StatusBadge
                               tone={m.role === 'owner' ? 'green' : 'neutral'}
                             >
-                              <span className="capitalize">{m.role}</span>
+                              <span className="inline-flex items-center gap-1 capitalize">
+                                {m.role === 'owner' && <ShieldCheck size={12} />}
+                                {m.role === 'owner' ? 'Project Owner' : m.role}
+                              </span>
                             </StatusBadge>
                           </td>
                           <td className="py-3 px-3 text-[#4E5149]">
@@ -419,84 +635,139 @@ export const TeamWorkspacePage: React.FC = () => {
             </div>
           </section>
 
-          {/* Pending Invitations */}
-          <section className="bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card)">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2.5">
-                <h2 className="font-serif-editorial text-[20px] font-semibold text-[#242821]">
-                  Pending Invitations
-                </h2>
-                <StatusBadge tone="amber">
-                  {pendingInvitations.length} Active
-                </StatusBadge>
+          {/* Pending & Accepted Invitations */}
+          <section className="bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card) space-y-6">
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-2.5">
+                  <h2 className="font-serif-editorial text-[20px] font-semibold text-[#242821]">
+                    Pending Invitations
+                  </h2>
+                  <StatusBadge tone="amber">
+                    {pendingInvitations.length} Pending
+                  </StatusBadge>
+                </div>
+                {manageableProjects.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setInviteOpen(true)}
+                    className="text-[12.5px] font-medium text-[#4A7C59] hover:underline cursor-pointer"
+                  >
+                    Invite Collaborator →
+                  </button>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => setInviteOpen(true)}
-                className="text-[12.5px] font-medium text-[#4A7C59] hover:underline cursor-pointer"
-              >
-                Send New →
-              </button>
+
+              {pendingInvitations.length === 0 ? (
+                <div className="py-5 text-center text-[13px] text-[#6F7169]">
+                  No pending invitations.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#EDE6DA] text-[10.5px] font-mono-code uppercase tracking-wider text-[#6F7169]">
+                        <th className="py-2 pr-3">Email Address</th>
+                        <th className="py-2 px-3">Project</th>
+                        <th className="py-2 px-3">Role</th>
+                        <th className="py-2 px-3">Expires</th>
+                        <th className="py-2 pl-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F0ECE4] text-[13px]">
+                      {pendingInvitations.map((inv) => (
+                        <tr key={inv.id}>
+                          <td className="py-3 pr-3 font-medium text-[#242821]">
+                            <span className="inline-flex items-center gap-2">
+                              <Mail size={14} className="text-[#6F7169]" />
+                              {inv.invited_email || inv.email}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 text-[#4E5149]">
+                            {inv.project_name || 'Project'}
+                          </td>
+                          <td className="py-3 px-3">
+                            <StatusBadge tone="neutral">
+                              <span className="capitalize">{inv.assigned_role || inv.role}</span>
+                            </StatusBadge>
+                          </td>
+                          <td className="py-3 px-3 text-[12px] text-[#6F7169]">
+                            {formatShortDate(inv.expires_at)}
+                          </td>
+                          <td className="py-3 pl-3 text-right space-x-3 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => handleResend(inv)}
+                              className="inline-flex items-center gap-1 text-[12px] font-medium text-[#4A7C59] hover:underline cursor-pointer"
+                            >
+                              <RefreshCw size={12} /> Resend
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRequestRevoke(inv)}
+                              className="text-[12px] font-medium text-[#C84C45] hover:underline cursor-pointer"
+                            >
+                              Revoke
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
-            {pendingInvitations.length === 0 ? (
-              <div className="py-5 text-center text-[13px] text-[#6F7169]">
-                No pending invitations.
+            <div className="pt-4 border-t border-[#EDE6DA]">
+              <div className="flex items-center gap-2.5 mb-3">
+                <h3 className="font-serif-editorial text-[17px] font-semibold text-[#242821]">
+                  Accepted Invitations
+                </h3>
+                <StatusBadge tone="green">
+                  {acceptedInvitations.length} Accepted
+                </StatusBadge>
               </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-[#EDE6DA] text-[10.5px] font-mono-code uppercase tracking-wider text-[#6F7169]">
-                      <th className="py-2 pr-3">Email Address</th>
-                      <th className="py-2 px-3">Invited By</th>
-                      <th className="py-2 px-3">Assigned Role</th>
-                      <th className="py-2 px-3">Status</th>
-                      <th className="py-2 pl-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F0ECE4] text-[13px]">
-                    {pendingInvitations.map((inv) => (
-                      <tr key={inv.id}>
-                        <td className="py-3 pr-3 font-medium text-[#242821]">
-                          <span className="inline-flex items-center gap-2">
-                            <Mail size={14} className="text-[#6F7169]" />
-                            {inv.email}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 text-[#6F7169]">
-                          {inv.invited_by_name || 'Workspace Owner'}
-                        </td>
-                        <td className="py-3 px-3">
-                          <StatusBadge tone="neutral">
-                            <span className="capitalize">{inv.role}</span>
-                          </StatusBadge>
-                        </td>
-                        <td className="py-3 px-3">
-                          <StatusBadge tone="amber">Pending</StatusBadge>
-                        </td>
-                        <td className="py-3 pl-3 text-right space-x-3">
-                          <button
-                            type="button"
-                            onClick={() => handleResend(inv.id)}
-                            className="text-[12px] font-medium text-[#4A7C59] hover:underline cursor-pointer"
-                          >
-                            Resend
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleCancel(inv.id)}
-                            className="text-[12px] font-medium text-[#C84C45] hover:underline cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </td>
+              {acceptedInvitations.length === 0 ? (
+                <div className="py-3 text-[12.5px] text-[#6F7169]">
+                  Accepted collaborator invitations will appear here.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#EDE6DA] text-[10.5px] font-mono-code uppercase tracking-wider text-[#6F7169]">
+                        <th className="py-2 pr-3">Email Address</th>
+                        <th className="py-2 px-3">Project</th>
+                        <th className="py-2 px-3">Role</th>
+                        <th className="py-2 px-3">Accepted</th>
+                        <th className="py-2 pl-3 text-right">Status</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+                    </thead>
+                    <tbody className="divide-y divide-[#F0ECE4] text-[12.5px]">
+                      {acceptedInvitations.map((inv) => (
+                        <tr key={inv.id}>
+                          <td className="py-2.5 pr-3 font-medium text-[#242821]">
+                            {inv.invited_email || inv.email}
+                          </td>
+                          <td className="py-2.5 px-3 text-[#4E5149]">
+                            {inv.project_name || 'Project'}
+                          </td>
+                          <td className="py-2.5 px-3 capitalize text-[#4E5149]">
+                            {inv.assigned_role || inv.role}
+                          </td>
+                          <td className="py-2.5 px-3 text-[#6F7169]">
+                            {formatShortDate(inv.accepted_at)}
+                          </td>
+                          <td className="py-2.5 pl-3 text-right">
+                            <StatusBadge tone="green">Accepted</StatusBadge>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </section>
 
           {/* Roles & Permissions Matrix */}
@@ -644,14 +915,37 @@ export const TeamWorkspacePage: React.FC = () => {
                 {selectedMember.projects.map((p) => (
                   <div
                     key={p.project_id}
-                    className="flex items-center justify-between px-3 py-2 rounded-[10px] bg-[#FAF6F0] border border-[#EDE6DA] text-[12px]"
+                    className="flex items-center justify-between px-3 py-2 rounded-[10px] bg-[#FAF6F0] border border-[#EDE6DA] text-[12px] gap-2"
                   >
                     <span className="font-medium text-[#242821] truncate">
                       {p.name}
                     </span>
-                    <span className="text-[#6F7169] capitalize shrink-0 ml-2">
-                      {p.role === 'viewer' ? 'Read Only' : 'Read/Write'}
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[#6F7169] capitalize">
+                        {p.role === 'owner'
+                          ? 'Owner'
+                          : p.role === 'viewer'
+                          ? 'Read Only'
+                          : 'Read/Write'}
+                      </span>
+                      {ownedProjectsById.has(p.project_id) &&
+                        selectedMember.user_id !== user?.id && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleRequestTransferOwnership(
+                                p.project_id,
+                                p.name,
+                                selectedMember
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-[#DFD6C5] hover:border-[#B58C49] text-[11px] font-medium text-[#7D5B20] cursor-pointer"
+                            title="Transfer project ownership to this member"
+                          >
+                            <ArrowLeftRight size={11} /> Transfer
+                          </button>
+                        )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -678,13 +972,16 @@ export const TeamWorkspacePage: React.FC = () => {
                     <option value="viewer">Role: Viewer</option>
                   </select>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleRemoveMember(selectedMember)}
-                  className="w-full py-2 px-3 rounded-[10px] text-[12.5px] font-medium text-[#C84C45] hover:bg-[#FDECEB] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <Trash2 size={14} /> Remove Member
-                </button>
+                {selectedMember.role !== 'owner' &&
+                  selectedMember.user_id !== user?.id && (
+                    <button
+                      type="button"
+                      onClick={() => handleRequestRemoveMember(selectedMember)}
+                      className="w-full py-2 px-3 rounded-[10px] text-[12.5px] font-medium text-[#C84C45] hover:bg-[#FDECEB] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Trash2 size={14} /> Remove Member
+                    </button>
+                  )}
               </div>
             </div>
           )}
@@ -717,68 +1014,27 @@ export const TeamWorkspacePage: React.FC = () => {
         </aside>
       </div>
 
-      {/* Invite Member Modal */}
-      <Modal
+      <InviteCollaboratorModal
         open={inviteOpen}
         onClose={() => setInviteOpen(false)}
-        title="Invite Team Member"
-        subtitle="Send a workspace or project invitation by email."
-        maxWidthClass="max-w-[460px]"
-      >
-        <form onSubmit={handleSendInvite} className="p-6 space-y-4">
-          <div>
-            <label className="block text-[12.5px] font-medium mb-1.5">
-              Email Address
-            </label>
-            <input
-              type="email"
-              required
-              value={inviteEmail}
-              onChange={(e) => setInviteEmail(e.target.value)}
-              placeholder="developer@example.com"
-              className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13.5px] focus:outline-none focus:border-[#4A7C59]"
-            />
-          </div>
-          <div>
-            <label className="block text-[12.5px] font-medium mb-1.5">
-              Project
-            </label>
-            <select
-              value={inviteProjectId}
-              onChange={(e) => setInviteProjectId(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13px]"
-            >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-[12.5px] font-medium mb-1.5">
-              Assigned Role
-            </label>
-            <select
-              value={inviteRole}
-              onChange={(e) => setInviteRole(e.target.value as MemberRole)}
-              className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13px]"
-            >
-              <option value="editor">Editor (Read/Write &amp; Debug)</option>
-              <option value="admin">Admin (Manage Members)</option>
-              <option value="viewer">Viewer (Read-Only)</option>
-            </select>
-          </div>
-          <div className="flex justify-end gap-2.5 pt-2">
-            <SecondaryButton type="button" onClick={() => setInviteOpen(false)}>
-              Cancel
-            </SecondaryButton>
-            <PrimaryButton type="submit" disabled={inviteBusy}>
-              {inviteBusy ? 'Sending...' : 'Send Invitation'}
-            </PrimaryButton>
-          </div>
-        </form>
-      </Modal>
+        projects={manageableProjects}
+        onSent={() => {
+          loadAll();
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        onClose={() => {
+          if (!confirmBusy) setConfirmState(null);
+        }}
+        onConfirm={executeConfirmAction}
+        title={confirmState?.title || ''}
+        description={confirmState?.description || ''}
+        confirmLabel={confirmState?.confirmLabel || 'Confirm'}
+        danger={confirmState?.danger ?? true}
+        busy={confirmBusy}
+      />
     </WorkspaceShell>
   );
 };

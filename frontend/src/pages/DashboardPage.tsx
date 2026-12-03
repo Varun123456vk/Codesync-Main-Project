@@ -23,6 +23,10 @@ import {
   Trash2,
   Users,
   Bug,
+  Check,
+  Mail,
+  UserPlus,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { githubApi, projectsApi, teamApi } from '../services/api';
@@ -30,8 +34,10 @@ import { isSupabaseConfigured } from '../lib/supabase';
 import type {
   GitHubConnectionStatus,
   GitHubRepository,
+  Invitation,
   Project,
 } from '../types';
+import { InviteCollaboratorModal } from '../components/common/InviteCollaboratorModal';
 import { WorkspaceShell } from '../components/layout/WorkspaceShell';
 import { GitHubIcon } from '../components/common/GitHubIcon';
 import { GitHubConnectModal } from '../components/github/GitHubConnectModal';
@@ -111,6 +117,9 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
   const [editDesc, setEditDesc] = useState('');
   const [editVisibility, setEditVisibility] = useState<'private' | 'shared'>('private');
   const [editSaving, setEditSaving] = useState(false);
+  const [inviteProject, setInviteProject] = useState<Project | null>(null);
+  const [incomingInvites, setIncomingInvites] = useState<Invitation[]>([]);
+  const [inviteActionId, setInviteActionId] = useState<string | null>(null);
 
   // GitHub integration state
   const [ghConnection, setGhConnection] = useState<GitHubConnectionStatus>({
@@ -163,15 +172,17 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
     setLoading(true);
     setProjectsError(null);
     try {
-      const [projs, teamData] = await Promise.all([
+      const [projs, teamData, myInvites] = await Promise.all([
         projectsApi.list(),
         teamApi.workspace(),
+        teamApi.myInvitations().catch(() => [] as Invitation[]),
       ]);
       setProjects(projs);
       setCollaboratorCount(teamData.members.length);
       setOnlineCount(
         teamData.members.filter((m) => m.status === 'Online').length
       );
+      setIncomingInvites(myInvites.filter((inv) => inv.status === 'pending'));
     } catch (err: any) {
       setProjectsError(
         err?.response?.data?.detail ||
@@ -224,12 +235,16 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
   }, [githubProviderToken]);
 
   const isOwnedProject = (p: Project) =>
+    p.user_role === 'owner' ||
     p.owner_id === user?.id ||
     Boolean(
       p.owner_supabase_user_id &&
         user?.supabase_user_id &&
         p.owner_supabase_user_id === user.supabase_user_id
     );
+
+  const canInviteCollaborator = (p: Project) =>
+    isOwnedProject(p) || p.user_role === 'admin';
 
   const [recentCutoffMs] = useState<number>(
     () => Date.now() - 7 * 24 * 60 * 60 * 1000
@@ -240,7 +255,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
     return projects
       .filter((p) => {
         if (navFilter === 'mine' && !isOwnedProject(p)) return false;
-        if (navFilter === 'shared' && isOwnedProject(p) && p.visibility !== 'shared') {
+        if (navFilter === 'shared' && isOwnedProject(p)) {
           return false;
         }
         if (navFilter === 'recent') {
@@ -267,10 +282,41 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
   }, [projects, navFilter, statusFilter, searchQuery, sortBy, user?.id, user?.supabase_user_id]);
 
   const firstName = (user?.name || user?.username || 'Developer').split(/\s+/)[0];
+  const myProjectsCount = projects.filter((p) => isOwnedProject(p)).length;
+  const sharedWithMeCount = projects.filter((p) => !isOwnedProject(p)).length;
   const activeProjectsCount = projects.filter((p) => p.status === 'active').length;
   const sharedProjectsCount = projects.filter(
     (p) => p.visibility === 'shared' || !isOwnedProject(p)
   ).length;
+
+  const handleAcceptIncomingInvite = async (inv: Invitation) => {
+    setInviteActionId(inv.id);
+    try {
+      await teamApi.acceptInvitation(inv.id);
+      await loadData();
+      navigate(`/projects/${inv.project_id}/ide`);
+    } catch (err: any) {
+      setProjectsError(
+        err?.response?.data?.detail || 'Could not accept project invitation.'
+      );
+    } finally {
+      setInviteActionId(null);
+    }
+  };
+
+  const handleDeclineIncomingInvite = async (inv: Invitation) => {
+    setInviteActionId(inv.id);
+    try {
+      await teamApi.declineInvitation(inv.id);
+      setIncomingInvites((prev) => prev.filter((item) => item.id !== inv.id));
+    } catch (err: any) {
+      setProjectsError(
+        err?.response?.data?.detail || 'Could not decline project invitation.'
+      );
+    } finally {
+      setInviteActionId(null);
+    }
+  };
 
   const importedProjectsByGithubId = useMemo(() => {
     const map = new Map<number, Project>();
@@ -558,6 +604,93 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
       {/* Main Grid + Right Sidebar */}
       <div className="mt-6 grid grid-cols-1 xl:grid-cols-[1fr_320px] gap-6 items-start">
         <div className="space-y-4">
+          {incomingInvites.length > 0 && (
+            <div className="rounded-[14px] bg-[#FAF6F0] border border-[#DFD6C5] p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-[#242821]">
+                  <Mail size={15} className="text-[#4A7C59]" />
+                  <span>Pending Project Invitations ({incomingInvites.length})</span>
+                </div>
+                <span className="text-[11px] text-[#6F7169]">
+                  Explicit acceptance required before access is granted
+                </span>
+              </div>
+              <div className="space-y-2">
+                {incomingInvites.map((inv) => (
+                  <div
+                    key={inv.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-white border border-[#E6DED1] px-3.5 py-2.5"
+                  >
+                    <div className="text-[12.5px]">
+                      <span className="font-semibold text-[#242821]">
+                        {inv.project_name || 'CodeSync Project'}
+                      </span>{' '}
+                      <span className="text-[#6F7169]">
+                        • Invited as <strong className="capitalize">{inv.assigned_role || inv.role}</strong>
+                        {inv.owner_name ? ` by ${inv.owner_name}` : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={inviteActionId === inv.id}
+                        onClick={() => handleDeclineIncomingInvite(inv)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#FAF6F0] text-[12px] font-medium text-[#6F7169] cursor-pointer"
+                      >
+                        <X size={13} /> Decline
+                      </button>
+                      <button
+                        type="button"
+                        disabled={inviteActionId === inv.id}
+                        onClick={() => handleAcceptIncomingInvite(inv)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[8px] bg-[#4A7C59] hover:bg-[#3E6A4B] text-[12px] font-medium text-white cursor-pointer"
+                      >
+                        <Check size={13} /> Accept Invitation
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Section Switcher: All / My Projects / Shared With Me */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setNavFilter('all')}
+              className={`px-3.5 py-1.5 rounded-[10px] text-[12.5px] font-medium border transition-colors cursor-pointer ${
+                navFilter === 'all'
+                  ? 'bg-[#242821] text-white border-[#242821]'
+                  : 'bg-white text-[#5C5E56] border-[#E6DED1] hover:bg-[#FAF6F0]'
+              }`}
+            >
+              All ({projects.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setNavFilter('mine')}
+              className={`px-3.5 py-1.5 rounded-[10px] text-[12.5px] font-medium border transition-colors cursor-pointer ${
+                navFilter === 'mine'
+                  ? 'bg-[#4A7C59] text-white border-[#4A7C59]'
+                  : 'bg-white text-[#5C5E56] border-[#E6DED1] hover:bg-[#FAF6F0]'
+              }`}
+            >
+              My Projects ({myProjectsCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setNavFilter('shared')}
+              className={`px-3.5 py-1.5 rounded-[10px] text-[12.5px] font-medium border transition-colors cursor-pointer ${
+                navFilter === 'shared'
+                  ? 'bg-[#4A7C59] text-white border-[#4A7C59]'
+                  : 'bg-white text-[#5C5E56] border-[#E6DED1] hover:bg-[#FAF6F0]'
+              }`}
+            >
+              Shared With Me ({sharedWithMeCount})
+            </button>
+          </div>
+
           {/* Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <SearchInput
@@ -760,6 +893,18 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                             >
                               <Bug size={14} /> Open Debugger
                             </button>
+                            {canInviteCollaborator(project) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuId(null);
+                                  setInviteProject(project);
+                                }}
+                                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[12.5px] text-[#4A7C59] font-medium hover:bg-[#E8F3EB] cursor-pointer"
+                              >
+                                <UserPlus size={14} /> Invite Collaborator
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleOpenEditProject(project)}
@@ -830,7 +975,19 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                         </StatusBadge>
                       )}
                     </div>
-                    <AvatarGroup items={project.collaborators} max={3} />
+                    <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                      {canInviteCollaborator(project) && (
+                        <button
+                          type="button"
+                          onClick={() => setInviteProject(project)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] border border-[#E6DED1] bg-[#FAF6F0] hover:bg-[#E8F3EB] hover:border-[#78A886] text-[11.5px] font-medium text-[#2F5B3D] transition-colors cursor-pointer"
+                        >
+                          <UserPlus size={12} />
+                          <span>Invite Collaborator</span>
+                        </button>
+                      )}
+                      <AvatarGroup items={project.collaborators} max={3} />
+                    </div>
                   </div>
                 </div>
               ))}
@@ -966,6 +1123,15 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
         onClose={() => setGhModalOpen(false)}
         onConfirm={handleConfirmGitHubConnect}
         busy={ghConnecting}
+      />
+
+      <InviteCollaboratorModal
+        open={Boolean(inviteProject)}
+        onClose={() => setInviteProject(null)}
+        project={inviteProject}
+        onSent={() => {
+          loadData();
+        }}
       />
 
       <Modal

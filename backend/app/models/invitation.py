@@ -1,5 +1,5 @@
 """
-Workspace & Project Invitation database model.
+Project Invitation database model using cryptographic SHA-256 single-use token hashes.
 """
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -12,18 +12,20 @@ from app.models.user import MemberRole
 
 
 class Invitation(Base):
-    __tablename__ = "invitations"
+    __tablename__ = "project_invitations"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
     project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True)
-    email = Column(String(255), nullable=False, index=True)
-    role = Column(
-        SQLEnum(MemberRole, values_callable=lambda e: [m.value for m in e]),
+    invited_email = Column(String(255), nullable=False, index=True)
+    assigned_role = Column(
+        SQLEnum(MemberRole, values_callable=lambda e: [m.value for m in e], name="memberrole"),
         default=MemberRole.EDITOR,
         nullable=False,
     )
-    status = Column(String(20), nullable=False, default="pending")
+    invitation_token_hash = Column(String(64), nullable=True, index=True)
+    status = Column(String(20), nullable=False, default="pending")  # pending | accepted | declined | expired | revoked
     invited_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    accepted_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     expires_at = Column(
         DateTime(timezone=True),
@@ -32,3 +34,11 @@ class Invitation(Base):
 
     project = relationship("Project", back_populates="invitations")
     inviter = relationship("User", foreign_keys=[invited_by])
+
+    @property
+    def email(self) -> str:
+        return self.invited_email
+
+    @property
+    def role(self) -> MemberRole:
+        return self.assigned_role

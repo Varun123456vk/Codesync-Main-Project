@@ -107,8 +107,6 @@
 - **Frontend Lint & Build**: `oxlint` `Found 30 warnings and 0 errors` (`35` files); `tsc -b && vite build` `2842` modules in `4.82s`.
 - **Playwright Chrome E2E (`npm.cmd run test:e2e`)**: `1 passed, 1 skipped` in `8.8s`.
 
-
-
 ---
 
 ## Phase 7: Code-Change Awareness During Debugging
@@ -210,6 +208,39 @@
 - **Frontend Unit Tests (`npm.cmd test`)**: `3 passed (3)` (`479ms` tests).
 - **Frontend Lint & Build**: `oxlint` `Found 30 warnings and 0 errors` (`35` files); `tsc -b && vite build` `2842` modules in `4.82s`.
 - **Playwright Chrome E2E (`npm.cmd run test:e2e`)**: `1 passed, 1 skipped` in `8.8s`.
+
+---
+
+## Owner-Controlled Project Collaboration & Access Management
+
+### Architectural Decisions
+1. **Explicit Single-Use Token Invitations & SHA-256 Storage**:
+   - Migrated `invitations` -> `project_invitations` (Alembic revision `9a3f8c2d1e04`) storing SHA-256 hashes of `secrets.token_urlsafe(32)` tokens instead of plaintext tokens. Removed `_claim_pending_invitations()` from Supabase auth provisioning and auto-membership insertion from project/invite endpoints so collaborators only join after explicit preview, authenticated email match verification, and `/accept`.
+2. **Real-Time Revocation & Ownership Controls**:
+   - Added `collab_manager.kick_user_from_project()` closing live project & Yjs WebSockets (`4403`) on member removal, plus `/transfer-ownership` restricted to the project owner and sliding-window invite rate limiting (`RATE_LIMIT_INVITE_PER_MINUTE`) scoped to invitation writes and previews.
+3. **Terra Frontend Integration**:
+   - Added `InviteCollaboratorModal`, `ConfirmDialog`, `InvitationAcceptPage`, `authRedirect.ts` (`?redirect=` preservation across Login/Register/OAuth/PublicOnlyRoute), and Dashboard / IDE / Team Workspace management views.
+
+### Files Created
+- `codesync/backend/alembic/versions/9a3f8c2d1e04_owner_controlled_invitations.py`
+- `codesync/backend/app/services/invitation_service.py`
+- `codesync/backend/tests/test_owner_access_control.py`
+- `codesync/frontend/src/components/common/ConfirmDialog.tsx`
+- `codesync/frontend/src/components/common/InviteCollaboratorModal.tsx`
+- `codesync/frontend/src/pages/InvitationAcceptPage.tsx`
+- `codesync/frontend/src/utils/authRedirect.ts`
+
+### Files Modified
+- `codesync/backend/app/core/config.py`, `security_middleware.py`, `supabase_auth.py`
+- `codesync/backend/app/models/user.py`, `invitation.py`, `codesync/backend/app/schemas/project.py`
+- `codesync/backend/app/services/collab_manager.py`, `codesync/backend/app/api/routes/projects.py`, `invitations.py`, `ws.py`
+- `codesync/backend/tests/test_codesync_e2e.py`, `test_collaborative_debug_cdp.py`, `test_execution_sandbox.py`, `test_phase7_code_change_awareness.py`, `test_phase8_reliability.py`, `test_phase9_evaluation.py`
+- `codesync/frontend/src/App.tsx`, `types/index.ts`, `services/api.ts`, `pages/LoginPage.tsx`, `RegisterPage.tsx`, `AuthCallbackPage.tsx`, `DashboardPage.tsx`, `IdePage.tsx`, `TeamWorkspacePage.tsx`
+- `codesync/docs/IMPLEMENTATION_STATUS.md`, `codesync/docs/DEVELOPMENT_LOG.md`
+
+### Verification Runs
+- **Backend pytest (`.\venv\Scripts\pytest.exe -v`)**: `21 passed, 2 skipped, 1 warning in 78.04s` (`test_owner_access_control.py`: 2 passed).
+- **Frontend (`npm.cmd test -- --run; npm.cmd run lint; npm.cmd run build`)**: Vitest `3 passed (3)`; `oxlint` `0 errors` (`30 warnings` across 39 files); `tsc -b && vite build` `2846` modules built in `10.66s`.
 
 
 

@@ -36,6 +36,10 @@ class ProjectMemberUpdate(BaseModel):
     role: MemberRole
 
 
+class OwnershipTransferRequest(BaseModel):
+    new_owner_user_id: UUID
+
+
 class ProjectMemberResponse(BaseModel):
     id: UUID
     user_id: UUID
@@ -43,6 +47,8 @@ class ProjectMemberResponse(BaseModel):
     username: str
     email: str
     role: MemberRole
+    invited_by: Optional[UUID] = None
+    invited_by_name: Optional[str] = None
     status: str = "Online"
     last_active: Optional[datetime] = None
     joined_at: datetime
@@ -88,16 +94,40 @@ class InvitationCreate(BaseModel):
     project_id: Optional[UUID] = None
 
 
+class InvitationAcceptRequest(BaseModel):
+    token: Optional[str] = None
+
+
+class InvitationPreviewResponse(BaseModel):
+    id: UUID
+    project_id: Optional[UUID]
+    project_name: str
+    owner_name: str
+    invited_email: EmailStr
+    assigned_role: MemberRole
+    status: str
+    expires_at: Optional[datetime] = None
+    email_matches: bool = False
+    can_accept: bool = False
+    reason: Optional[str] = None
+
+
 class InvitationResponse(BaseModel):
     id: UUID
     project_id: Optional[UUID]
     project_name: Optional[str] = None
+    owner_name: Optional[str] = None
     email: EmailStr
+    invited_email: EmailStr
     role: MemberRole
+    assigned_role: MemberRole
     status: str
     invited_by: UUID
     invited_by_name: Optional[str] = None
+    accepted_at: Optional[datetime] = None
     created_at: datetime
     expires_at: Optional[datetime]
+    invite_url: Optional[str] = None
+    email_dispatched: bool = False
 
     model_config = {"from_attributes": True}

@@ -8,6 +8,7 @@ import type {
   GitHubRepository,
   GitHubSyncResponse,
   Invitation,
+  InvitationPreview,
   MemberRole,
   Project,
   ProjectFile,
@@ -50,12 +51,32 @@ export const projectsApi = {
   },
   listMembers: async (projectId: string) =>
     (await apiClient.get<ProjectMember[]>(`/projects/${projectId}/members`)).data,
+  listInvitations: async (projectId: string) =>
+    (await apiClient.get<Invitation[]>(`/projects/${projectId}/invitations`)).data,
   invite: async (projectId: string, email: string, role: MemberRole) =>
     (
       await apiClient.post<Invitation>(`/projects/${projectId}/invitations`, {
         email,
         role,
         project_id: projectId,
+      })
+    ).data,
+  resendInvitation: async (projectId: string, invitationId: string) =>
+    (
+      await apiClient.post<Invitation>(
+        `/projects/${projectId}/invitations/${invitationId}/resend`
+      )
+    ).data,
+  revokeInvitation: async (projectId: string, invitationId: string) =>
+    (
+      await apiClient.delete<Invitation>(
+        `/projects/${projectId}/invitations/${invitationId}`
+      )
+    ).data,
+  transferOwnership: async (projectId: string, newOwnerUserId: string) =>
+    (
+      await apiClient.post<Project>(`/projects/${projectId}/transfer-ownership`, {
+        new_owner_user_id: newOwnerUserId,
       })
     ).data,
   updateMemberRole: async (
@@ -160,6 +181,13 @@ export const teamApi = {
       }>('/workspace/team')
     ).data,
   invitations: async () => (await apiClient.get<Invitation[]>('/invitations')).data,
+  myInvitations: async () => (await apiClient.get<Invitation[]>('/invitations/me')).data,
+  previewInvitation: async (params: { token?: string; invitation_id?: string }) =>
+    (
+      await apiClient.get<InvitationPreview>('/invitations/preview', {
+        params,
+      })
+    ).data,
   createInvitation: async (
     email: string,
     role: MemberRole,
@@ -167,6 +195,14 @@ export const teamApi = {
   ) =>
     (await apiClient.post<Invitation>('/invitations', { email, role, project_id }))
       .data,
+  acceptInvitation: async (invitationId: string, token?: string | null) =>
+    (
+      await apiClient.post<Invitation>(`/invitations/${invitationId}/accept`, {
+        token: token || undefined,
+      })
+    ).data,
+  declineInvitation: async (invitationId: string) =>
+    (await apiClient.post<Invitation>(`/invitations/${invitationId}/decline`)).data,
   resendInvitation: async (id: string) =>
     (await apiClient.post<Invitation>(`/invitations/${id}/resend`)).data,
   cancelInvitation: async (id: string) =>

@@ -91,7 +91,16 @@ async def test_project_crud_and_permissions(monkeypatch):
         project = res.json()
         pid = project["id"]
 
-        # 1. Verify project appears in owner's and viewer's project lists (persisted)
+        # Invitee must explicitly accept pending invitation before receiving project access
+        assert (await client.get(f"/api/projects/{pid}", headers=viewer_headers)).status_code == 403
+        viewer_invs = (await client.get("/api/invitations/me", headers=viewer_headers)).json()
+        inv_match = next(i for i in viewer_invs if i["project_id"] == pid)
+        acc_res = await client.post(
+            f"/api/invitations/{inv_match['id']}/accept", headers=viewer_headers
+        )
+        assert acc_res.status_code == 200, acc_res.text
+
+        # 1. Verify project appears in owner's and accepted viewer's project lists (persisted)
         owner_list = await client.get("/api/projects", headers=owner_headers)
         assert owner_list.status_code == 200
         assert any(p["id"] == pid for p in owner_list.json())
@@ -356,6 +365,17 @@ def test_websocket_yjs_relay_two_clients(monkeypatch):
             },
         ).json()
         pid = proj["id"]
+        v_invs = client.get(
+            "/api/invitations/me", headers={"Authorization": f"Bearer {viewer_tok}"}
+        ).json()
+        v_inv_id = next(i["id"] for i in v_invs if i["project_id"] == pid)
+        assert (
+            client.post(
+                f"/api/invitations/{v_inv_id}/accept",
+                headers={"Authorization": f"Bearer {viewer_tok}"},
+            ).status_code
+            == 200
+        )
         client.patch(
             f"/api/projects/{pid}/members/{v_profile['id']}",
             headers=owner_h,
@@ -454,7 +474,7 @@ async def test_security_access_control_and_invitation_claiming(monkeypatch):
         )
         assert owner_inv.status_code == 400
 
-        # Pending invitee signs in later -> automatically receives project access
+        # Pending invitee signs in later -> no automatic access until explicit acceptance
         pend_sub = str(uuid.uuid4())
         pend_tok = jwt.encode(
             {"sub": pend_sub, "email": pending_email, "aud": "authenticated", "iss": issuer, "iat": now, "exp": now + 3600},
@@ -464,6 +484,11 @@ async def test_security_access_control_and_invitation_claiming(monkeypatch):
         )
         pend_h = {"Authorization": f"Bearer {pend_tok}"}
         assert (await client.get("/api/auth/me", headers=pend_h)).status_code == 200
+        pre_projs = (await client.get("/api/projects", headers=pend_h)).json()
+        assert not any(p["id"] == pid for p in pre_projs)
+        my_invs = (await client.get("/api/invitations/me", headers=pend_h)).json()
+        pend_inv = next(i for i in my_invs if i["project_id"] == pid)
+        assert (await client.post(f"/api/invitations/{pend_inv['id']}/accept", headers=pend_h)).status_code == 200
         pend_projs = (await client.get("/api/projects", headers=pend_h)).json()
         assert any(p["id"] == pid for p in pend_projs)
 

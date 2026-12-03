@@ -20,9 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.db.database import get_db
-from app.models.invitation import Invitation
-from app.models.project import Project
-from app.models.user import MemberRole, ProjectMember, User
+from app.models.user import User
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -275,7 +273,6 @@ async def provision_or_sync_user(
             user.avatar_url = identity.avatar_url
         user.status = "Online"
         user.last_active = now
-        await _claim_pending_invitations(user, db, now)
         await db.commit()
         await db.refresh(user)
         return user
@@ -300,57 +297,9 @@ async def provision_or_sync_user(
         last_active=now,
     )
     db.add(new_user)
-    await db.flush()
-
-    await _claim_pending_invitations(new_user, db, now)
     await db.commit()
     await db.refresh(new_user)
     return new_user
-
-
-async def _claim_pending_invitations(
-    user: User,
-    db: AsyncSession,
-    now: datetime,
-) -> None:
-    """Attach pending project invitations matching the verified user email on sign-in."""
-    if not user.email or user.email.endswith("@users.codesync.io"):
-        return
-    inv_res = await db.execute(
-        select(Invitation).where(
-            func.lower(Invitation.email) == user.email.lower(),
-            Invitation.status == "pending",
-            Invitation.project_id.isnot(None),
-        )
-    )
-    pending_list = inv_res.scalars().all()
-    for inv in pending_list:
-        if inv.expires_at and inv.expires_at <= now:
-            inv.status = "expired"
-            continue
-        proj_res = await db.execute(select(Project).where(Project.id == inv.project_id))
-        proj = proj_res.scalar_one_or_none()
-        if not proj:
-            continue
-        existing_mem = await db.execute(
-            select(ProjectMember).where(
-                ProjectMember.project_id == inv.project_id,
-                ProjectMember.user_id == user.id,
-            )
-        )
-        if not existing_mem.scalar_one_or_none() and proj.owner_id != user.id:
-            assigned_role = (
-                MemberRole.EDITOR if inv.role == MemberRole.OWNER else inv.role
-            )
-            db.add(
-                ProjectMember(
-                    project_id=inv.project_id,
-                    user_id=user.id,
-                    role=assigned_role,
-                )
-            )
-            proj.visibility = "shared"
-        inv.status = "accepted"
 
 
 async def get_current_user(

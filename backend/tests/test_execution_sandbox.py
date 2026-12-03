@@ -37,6 +37,8 @@ def _setup_test_jwks(monkeypatch):
     monkeypatch.setattr(settings, "SUPABASE_ISSUER", issuer)
     monkeypatch.setattr(settings, "SUPABASE_JWKS_URL", f"{issuer}/.well-known/jwks.json")
     monkeypatch.setattr(settings, "SUPABASE_AUDIENCE", "authenticated")
+    monkeypatch.setattr(settings, "RATE_LIMIT_PER_MINUTE", 1000)
+    monkeypatch.setattr(settings, "RATE_LIMIT_EXEC_PER_MINUTE", 1000)
 
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pub_jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key()))
@@ -208,6 +210,9 @@ async def test_sandbox_run_lifecycle_permissions_and_cleanup(monkeypatch):
             )
         ).json()
         pid = proj["id"]
+        v_invs = (await client.get("/api/invitations/me", headers=viewer_h)).json()
+        v_inv_id = next(i["id"] for i in v_invs if i["project_id"] == pid)
+        assert (await client.post(f"/api/invitations/{v_inv_id}/accept", headers=viewer_h)).status_code == 200
         await client.patch(
             f"/api/projects/{pid}/members/{v_me['id']}",
             headers=owner_h,

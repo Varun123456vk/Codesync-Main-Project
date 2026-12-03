@@ -35,6 +35,14 @@ class Settings(BaseSettings):
     RATE_LIMIT_PER_MINUTE: int = 240
     RATE_LIMIT_AUTH_PER_MINUTE: int = 90
     RATE_LIMIT_EXEC_PER_MINUTE: int = 60
+    RATE_LIMIT_INVITE_PER_MINUTE: int = 30
+
+    # Optional SMTP email dispatch (when unset, UI provides copyable single-use invite link)
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = "noreply@codesync.io"
 
     @property
     def effective_issuer(self) -> str:

@@ -1,5 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import {
+  buildAuthRouteWithRedirect,
+  consumePostAuthRedirect,
+  persistRedirectForOAuth,
+} from '../utils/authRedirect';
 import {
   ArrowRight,
   Bug,
@@ -33,6 +38,7 @@ function getPasswordStrength(pw: string): { score: number; label: string } {
 export const RegisterPage: React.FC = () => {
   const { signUp, signInWithGoogle, signInWithGitHub } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -82,11 +88,12 @@ export const RegisterPage: React.FC = () => {
         password
       );
       if (needsEmailConfirmation) {
+        persistRedirectForOAuth(location.search);
         setConfirmationMsg(
           `Account created! We sent a verification link to ${email.trim()}. Please confirm your email before signing in.`
         );
       } else {
-        navigate('/dashboard');
+        navigate(consumePostAuthRedirect(location.search), { replace: true });
       }
     } catch (err: any) {
       setError(
@@ -105,6 +112,7 @@ export const RegisterPage: React.FC = () => {
       );
       return;
     }
+    persistRedirectForOAuth(location.search);
     try {
       await signInWithGoogle();
     } catch (err: any) {
@@ -128,6 +136,7 @@ export const RegisterPage: React.FC = () => {
 
   const handleGitHubSignUp = async (includePrivateRepos: boolean) => {
     setGithubLoading(true);
+    persistRedirectForOAuth(location.search);
     try {
       await signInWithGitHub(includePrivateRepos);
     } catch (err: any) {
@@ -492,7 +501,7 @@ export const RegisterPage: React.FC = () => {
               <p className="mt-4 text-center text-[12.5px] text-[#6F7169]">
                 Already have an account?{' '}
                 <Link
-                  to="/login"
+                  to={buildAuthRouteWithRedirect('/login', location.search)}
                   className="font-semibold text-[#4A7C59] hover:underline"
                 >
                   Sign in

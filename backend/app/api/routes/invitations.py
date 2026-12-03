@@ -1,22 +1,55 @@
 """
-Workspace Invitations & Team Directory API routes.
+Workspace Invitations, Single-Use Token Preview/Accept/Decline, and Team Directory API routes.
 """
-from uuid import UUID
+import hmac
 from datetime import datetime, timedelta, timezone
-from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import List, Optional
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_, func
 from sqlalchemy.orm import selectinload
 
-from app.db.database import get_db
 from app.api.deps import get_current_user, verify_project_access
-from app.models.user import User, ProjectMember, MemberRole
-from app.models.project import Project
+from app.db.database import get_db
 from app.models.invitation import Invitation
-from app.schemas.project import InvitationCreate, InvitationResponse
+from app.models.project import Project
+from app.models.user import MemberRole, ProjectMember, User
+from app.schemas.project import (
+    InvitationAcceptRequest,
+    InvitationCreate,
+    InvitationPreviewResponse,
+    InvitationResponse,
+)
+from app.services.invitation_service import (
+    build_invite_url,
+    create_or_refresh_project_invitation,
+    expire_if_needed,
+    generate_invitation_token,
+    hash_invitation_token,
+    send_invitation_email,
+    serialize_invitation,
+)
 
 router = APIRouter(tags=["Workspace & Invitations"])
+
+
+def _load_invitation_query():
+    return select(Invitation).options(
+        selectinload(Invitation.project).selectinload(Project.owner),
+        selectinload(Invitation.inviter),
+    )
+
+
+async def _get_invitation_or_404(invitation_id: UUID, db: AsyncSession) -> Invitation:
+    res = await db.execute(
+        _load_invitation_query().where(Invitation.id == invitation_id)
+    )
+    inv = res.scalar_one_or_none()
+    if not inv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found")
+    return inv
 
 
 @router.get("/invitations", response_model=List[InvitationResponse])
@@ -24,36 +57,123 @@ async def list_invitations(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """List workspace/project invitations visible to the current user."""
+    """List workspace/project invitations visible to the current user (owner/admin/inviter/invitee)."""
+    admin_proj_subq = select(ProjectMember.project_id).where(
+        ProjectMember.user_id == current_user.id,
+        ProjectMember.role.in_([MemberRole.OWNER, MemberRole.ADMIN]),
+    )
     owned_subq = select(Project.id).where(Project.owner_id == current_user.id)
     res = await db.execute(
-        select(Invitation)
-        .options(selectinload(Invitation.project), selectinload(Invitation.inviter))
+        _load_invitation_query()
         .where(
             or_(
                 Invitation.invited_by == current_user.id,
                 Invitation.project_id.in_(owned_subq),
-                Invitation.email == current_user.email,
+                Invitation.project_id.in_(admin_proj_subq),
+                func.lower(Invitation.invited_email) == current_user.email.lower(),
             )
         )
         .order_by(Invitation.created_at.desc())
     )
     invs = res.scalars().all()
-    return [
-        InvitationResponse(
-            id=inv.id,
-            project_id=inv.project_id,
-            project_name=inv.project.name if inv.project else "Workspace",
-            email=inv.email,
-            role=inv.role,
-            status=inv.status,
-            invited_by=inv.invited_by,
-            invited_by_name=(inv.inviter.name or inv.inviter.username) if inv.inviter else "Admin",
-            created_at=inv.created_at,
-            expires_at=inv.expires_at,
+    changed = any(expire_if_needed(inv) for inv in invs)
+    if changed:
+        await db.commit()
+    return [serialize_invitation(inv) for inv in invs]
+
+
+@router.get("/invitations/me", response_model=List[InvitationResponse])
+async def list_my_invitations(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Retrieve invitations sent to the authenticated user's verified email address."""
+    res = await db.execute(
+        _load_invitation_query()
+        .where(func.lower(Invitation.invited_email) == current_user.email.lower())
+        .order_by(Invitation.created_at.desc())
+    )
+    invs = res.scalars().all()
+    changed = any(expire_if_needed(inv) for inv in invs)
+    if changed:
+        await db.commit()
+    return [serialize_invitation(inv) for inv in invs]
+
+
+@router.get("/invitations/preview", response_model=InvitationPreviewResponse)
+async def preview_invitation(
+    token: Optional[str] = Query(default=None),
+    invitation_id: Optional[UUID] = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Inspect a single-use invitation safely before explicit Accept/Decline confirmation."""
+    inv: Optional[Invitation] = None
+    if token:
+        thash = hash_invitation_token(token)
+        res = await db.execute(
+            _load_invitation_query().where(Invitation.invitation_token_hash == thash)
         )
-        for inv in invs
-    ]
+        inv = res.scalar_one_or_none()
+    elif invitation_id:
+        res = await db.execute(
+            _load_invitation_query().where(Invitation.id == invitation_id)
+        )
+        inv = res.scalar_one_or_none()
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invitation token or ID is required.",
+        )
+
+    if not inv:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Invitation link is invalid, expired, or has already been used.",
+        )
+
+    if expire_if_needed(inv):
+        await db.commit()
+
+    email_matches = inv.invited_email.lower() == current_user.email.lower()
+    if not invitation_id and not email_matches:
+        # Still report email_matches=False cleanly so frontend displays the wrong-account warning
+        pass
+    elif invitation_id and not email_matches:
+        # Prevent arbitrary UUID enumeration by unrelated users
+        proj_access = False
+        if inv.project and inv.project.owner_id == current_user.id:
+            proj_access = True
+        if not proj_access:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You are not authorized to view this invitation.",
+            )
+
+    owner = inv.project.owner if (inv.project and getattr(inv.project, "owner", None)) else None
+    owner_name = (owner.name or owner.username) if owner else (
+        (inv.inviter.name or inv.inviter.username) if inv.inviter else "Project Owner"
+    )
+    can_accept = email_matches and inv.status == "pending"
+    reason: Optional[str] = None
+    if not email_matches:
+        reason = f"This invitation was sent to {inv.invited_email}, while you are signed in as {current_user.email}."
+    elif inv.status != "pending":
+        reason = f"This invitation is no longer active (status: {inv.status})."
+
+    return InvitationPreviewResponse(
+        id=inv.id,
+        project_id=inv.project_id,
+        project_name=inv.project.name if inv.project else "Workspace",
+        owner_name=owner_name,
+        invited_email=inv.invited_email,
+        assigned_role=inv.assigned_role,
+        status=inv.status,
+        expires_at=inv.expires_at,
+        email_matches=email_matches,
+        can_accept=can_accept,
+        reason=reason,
+    )
 
 
 @router.post("/invitations", response_model=InvitationResponse, status_code=status.HTTP_201_CREATED)
@@ -62,55 +182,134 @@ async def create_workspace_invitation(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project_name = "Workspace"
-    if invite_in.role == MemberRole.OWNER:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Project ownership cannot be assigned via invitation.",
-        )
+    project: Optional[Project] = None
+    owner_name: Optional[str] = None
     if invite_in.project_id:
-        proj = await verify_project_access(
+        project = await verify_project_access(
             invite_in.project_id, current_user, db, MemberRole.ADMIN
         )
-        project_name = proj.name
+        o_res = await db.execute(select(User).where(User.id == project.owner_id))
+        owner = o_res.scalar_one_or_none()
+        owner_name = (owner.name or owner.username) if owner else None
 
-    user_res = await db.execute(
-        select(User).where(func.lower(User.email) == invite_in.email.lower())
+    inv, invite_url, dispatched = await create_or_refresh_project_invitation(
+        project=project,
+        invited_email_raw=str(invite_in.email),
+        assigned_role=invite_in.role,
+        invited_by_user=current_user,
+        db=db,
     )
-    existing_user = user_res.scalar_one_or_none()
-    if existing_user and invite_in.project_id:
-        mem_res = await db.execute(
-            select(ProjectMember).where(
-                ProjectMember.project_id == invite_in.project_id,
-                ProjectMember.user_id == existing_user.id,
-            )
-        )
-        if not mem_res.scalar_one_or_none():
-            db.add(ProjectMember(project_id=invite_in.project_id, user_id=existing_user.id, role=invite_in.role))
-            proj.visibility = "shared"
-
-    inv = Invitation(
-        project_id=invite_in.project_id,
-        email=invite_in.email,
-        role=invite_in.role,
-        status="pending" if not (existing_user and invite_in.project_id) else "accepted",
-        invited_by=current_user.id,
-    )
-    db.add(inv)
     await db.commit()
     await db.refresh(inv)
-    return InvitationResponse(
-        id=inv.id,
-        project_id=inv.project_id,
-        project_name=project_name,
-        email=inv.email,
-        role=inv.role,
-        status=inv.status,
-        invited_by=inv.invited_by,
+    return serialize_invitation(
+        inv,
+        project_name=project.name if project else "Workspace",
+        owner_name=owner_name,
         invited_by_name=current_user.name or current_user.username,
-        created_at=inv.created_at,
-        expires_at=inv.expires_at,
+        invite_url=invite_url,
+        email_dispatched=dispatched,
     )
+
+
+@router.post("/invitations/{invitation_id}/accept", response_model=InvitationResponse)
+async def accept_invitation(
+    invitation_id: UUID,
+    body: Optional[InvitationAcceptRequest] = None,
+    token: Optional[str] = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Explicitly accept a single-use project invitation after verifying recipient identity & expiry."""
+    inv = await _get_invitation_or_404(invitation_id, db)
+
+    raw_token = (body.token if body and body.token else token)
+    if raw_token is not None:
+        thash = hash_invitation_token(raw_token)
+        if not inv.invitation_token_hash or not hmac.compare_digest(inv.invitation_token_hash, thash):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invitation token is invalid or has already been used.",
+            )
+
+    if expire_if_needed(inv):
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This invitation has expired.",
+        )
+
+    if inv.status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invitation has already been resolved ({inv.status}).",
+        )
+
+    if inv.invited_email.lower() != current_user.email.lower():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Authenticated email address does not match the invited email.",
+        )
+
+    now = datetime.now(timezone.utc)
+    if inv.project_id:
+        proj_res = await db.execute(select(Project).where(Project.id == inv.project_id))
+        project = proj_res.scalar_one_or_none()
+        if not project:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target project no longer exists")
+        existing_res = await db.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.user_id == current_user.id,
+            )
+        )
+        if not existing_res.scalar_one_or_none() and project.owner_id != current_user.id:
+            role_to_grant = (
+                MemberRole.EDITOR if inv.assigned_role == MemberRole.OWNER else inv.assigned_role
+            )
+            db.add(
+                ProjectMember(
+                    project_id=project.id,
+                    user_id=current_user.id,
+                    role=role_to_grant,
+                    invited_by=inv.invited_by,
+                )
+            )
+        project.visibility = "shared"
+
+    inv.status = "accepted"
+    inv.accepted_at = now
+    inv.invitation_token_hash = None  # Invalidate single-use token immediately
+    await db.commit()
+    inv = await _get_invitation_or_404(inv.id, db)
+    return serialize_invitation(inv)
+
+
+@router.post("/invitations/{invitation_id}/decline", response_model=InvitationResponse)
+async def decline_invitation(
+    invitation_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Decline a pending invitation addressed to the authenticated user."""
+    inv = await _get_invitation_or_404(invitation_id, db)
+    if expire_if_needed(inv):
+        await db.commit()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This invitation has expired.")
+    if inv.invited_email.lower() != current_user.email.lower():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the invited recipient can decline this invitation.",
+        )
+    if inv.status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invitation is no longer pending ({inv.status}).",
+        )
+    inv.status = "declined"
+    inv.invitation_token_hash = None
+    await db.commit()
+    inv = await _get_invitation_or_404(inv.id, db)
+    return serialize_invitation(inv)
 
 
 @router.post("/invitations/{invitation_id}/resend", response_model=InvitationResponse)
@@ -119,35 +318,31 @@ async def resend_invitation(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    res = await db.execute(
-        select(Invitation)
-        .options(selectinload(Invitation.project), selectinload(Invitation.inviter))
-        .where(Invitation.id == invitation_id)
-    )
-    inv = res.scalar_one_or_none()
-    if not inv:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found")
+    inv = await _get_invitation_or_404(invitation_id, db)
     if inv.invited_by != current_user.id:
         if inv.project_id:
             await verify_project_access(inv.project_id, current_user, db, MemberRole.ADMIN)
         else:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to resend this invitation")
+    if inv.status == "accepted":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invitation has already been accepted")
+
+    raw_token, token_hash = generate_invitation_token()
     inv.status = "pending"
+    inv.invitation_token_hash = token_hash
     inv.expires_at = datetime.now(timezone.utc) + timedelta(days=7)
-    await db.commit()
-    await db.refresh(inv)
-    return InvitationResponse(
-        id=inv.id,
-        project_id=inv.project_id,
-        project_name=inv.project.name if inv.project else "Workspace",
-        email=inv.email,
-        role=inv.role,
-        status=inv.status,
-        invited_by=inv.invited_by,
-        invited_by_name=(inv.inviter.name or inv.inviter.username) if inv.inviter else "Admin",
-        created_at=inv.created_at,
-        expires_at=inv.expires_at,
+    inv.invited_by = current_user.id
+    invite_url = build_invite_url(raw_token)
+    dispatched = await send_invitation_email(
+        inv.invited_email,
+        inv.project.name if inv.project else "CodeSync Workspace",
+        current_user.name or current_user.username,
+        inv.assigned_role.value,
+        invite_url,
     )
+    await db.commit()
+    inv = await _get_invitation_or_404(inv.id, db)
+    return serialize_invitation(inv, invite_url=invite_url, email_dispatched=dispatched)
 
 
 @router.post("/invitations/{invitation_id}/cancel", response_model=InvitationResponse)
@@ -156,34 +351,17 @@ async def cancel_invitation(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    res = await db.execute(
-        select(Invitation)
-        .options(selectinload(Invitation.project), selectinload(Invitation.inviter))
-        .where(Invitation.id == invitation_id)
-    )
-    inv = res.scalar_one_or_none()
-    if not inv:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found")
+    inv = await _get_invitation_or_404(invitation_id, db)
     if inv.invited_by != current_user.id:
         if inv.project_id:
             await verify_project_access(inv.project_id, current_user, db, MemberRole.ADMIN)
         else:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to cancel this invitation")
-    inv.status = "cancelled"
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to revoke this invitation")
+    inv.status = "revoked"
+    inv.invitation_token_hash = None
     await db.commit()
-    await db.refresh(inv)
-    return InvitationResponse(
-        id=inv.id,
-        project_id=inv.project_id,
-        project_name=inv.project.name if inv.project else "Workspace",
-        email=inv.email,
-        role=inv.role,
-        status=inv.status,
-        invited_by=inv.invited_by,
-        invited_by_name=(inv.inviter.name or inv.inviter.username) if inv.inviter else "Admin",
-        created_at=inv.created_at,
-        expires_at=inv.expires_at,
-    )
+    inv = await _get_invitation_or_404(inv.id, db)
+    return serialize_invitation(inv)
 
 
 @router.get("/workspace/team")
@@ -234,7 +412,6 @@ async def get_workspace_team(
                         "role": pm.role.value,
                     }
                 )
-            # Highest role wins for workspace-level summary
             prio = {"owner": 4, "admin": 3, "editor": 2, "viewer": 1}
             if prio.get(pm.role.value, 0) > prio.get(entry["role"], 0):
                 entry["role"] = pm.role.value

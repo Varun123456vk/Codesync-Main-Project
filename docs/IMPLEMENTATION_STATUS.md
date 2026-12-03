@@ -64,10 +64,22 @@
 - **Test Report (`codesync/docs/test-report.md`)**:
   - Recorded complete `T1`–`T10` verification matrix and quantitative evaluation measurements (`3.875 ms` avg sync latency, `3` concurrent users / `100%` convergence, `508.28 ms` `code-changed` notification latency).
 
+### Owner-Controlled Project Collaboration & Access Management (Completed)
+- **PostgreSQL Schema & Alembic Migration (`9a3f8c2d1e04_owner_controlled_invitations.py`)**:
+  - Added `invited_by` foreign key to `project_members` alongside `(project_id, user_id)` unique constraint.
+  - Migrated `invitations` to `project_invitations` storing `invited_email`, `assigned_role`, SHA-256 `invitation_token_hash` (single-use; never stored in plaintext), `status` (`pending` / `accepted` / `declined` / `revoked` / `expired`), `invited_by`, `accepted_at`, `created_at`, and `expires_at`.
+- **Single-Use Cryptographic Invitation Workflow (`invitation_service.py`, `invitations.py`, `projects.py`, `supabase_auth.py`)**:
+  - Removed automatic login invitation claiming and automatic membership insertion so invitees must explicitly preview and accept via single-use links or `/api/invitations/me`.
+  - Added `GET /api/projects/{id}/invitations`, `POST /api/projects/{id}/invitations/{inv_id}/resend`, `DELETE /api/projects/{id}/invitations/{inv_id}` (revoke), `POST /api/projects/{id}/transfer-ownership`, `GET /api/invitations/me`, `GET /api/invitations/preview`, `POST /api/invitations/{id}/accept`, and `POST /api/invitations/{id}/decline`, plus SMTP delivery when configured or copyable single-use invite link fallback and `RATE_LIMIT_INVITE_PER_MINUTE` sliding-window protection.
+  - Enforced real-time WebSocket revocation (`collab_manager.kick_user_from_project`, close code `4403`) when a member is removed.
+- **Frontend Collaboration & Invitation UI (`InviteCollaboratorModal.tsx`, `InvitationAcceptPage.tsx`, `ConfirmDialog.tsx`, `authRedirect.ts`, Dashboard / IDE / Team Workspace)**:
+  - Preserved `?redirect=` targets across `/login`, `/register`, `/auth/callback`, and `PublicOnlyRoute` so unauthenticated invitees return to `/invitations/accept` after sign-in or signup.
+  - Added `"Invite Collaborator"` controls on Dashboard project cards, IDE header/panel, and Team Workspace, plus `My Projects` / `Shared With Me` views, incoming invitations banners, `Pending` & `Accepted` invitations tables with expiry/resend/revoke/copy link, ownership transfer controls, and `ConfirmDialog` prompts.
+
 ---
 
 ## Verification & Environment Status
-- **Backend Automated Test Suite** (`.\venv\Scripts\pytest.exe -v` in `codesync/backend`): `19 passed, 2 skipped, 1 warning in 76.23s` (`test_phase9_evaluation.py`: 3 passed; `test_phase8_reliability.py`: 2 passed; `test_phase7_code_change_awareness.py`: 1 passed; `test_collaborative_debug_cdp.py`: 2 passed, 1 skipped live Docker; `test_execution_sandbox.py`: 3 passed, 1 skipped live Docker; plus 8 auth/e2e/dashboard tests).
-- **Frontend Verification**: `npm.cmd test` (`3 passed`), `npm.cmd run lint` (`0 errors`, `30 warnings` across 35 files, 727ms), `npm.cmd run build` (`tsc -b && vite build`, 2842 modules, built in 4.82s), and `npm.cmd run test:e2e` (`1 passed, 1 skipped` in 8.8s via Chrome channel).
+- **Backend Automated Test Suite** (`.\venv\Scripts\pytest.exe -v` in `codesync/backend`): `21 passed, 2 skipped, 1 warning in 78.04s` (`test_owner_access_control.py`: 2 passed covering Tests A–I, token hashing, expiration/replay/revocation/decline, ownership transfer, and invite rate limiting; `test_phase9_evaluation.py`: 3 passed; `test_phase8_reliability.py`: 2 passed; `test_phase7_code_change_awareness.py`: 1 passed; `test_collaborative_debug_cdp.py`: 2 passed, 1 skipped live Docker; `test_execution_sandbox.py`: 3 passed, 1 skipped live Docker; plus 8 auth/e2e/dashboard tests).
+- **Frontend Verification**: `npm.cmd test -- --run` (`3 passed`), `npm.cmd run lint` (`0 errors`, `30 warnings` across 39 files), `npm.cmd run build` (`tsc -b && vite build`, 2846 modules built in 10.66s).
 - **Live Services Verified Running**: PostgreSQL 17 (`127.0.0.1:5432`), FastAPI backend (`http://127.0.0.1:8000/health` -> `200`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`), Vite frontend (`http://localhost:5173/login` -> `200`).
 - **Environment Limitation**: Docker CLI / Docker Engine is not installed on the current Windows host, so live Docker container execution and interactive live CDP debugging sessions remain blocked by host Docker unavailability until Docker Desktop is installed and `codesync-node-sandbox:latest` is built.

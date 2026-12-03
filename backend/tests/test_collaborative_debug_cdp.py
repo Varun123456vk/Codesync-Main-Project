@@ -343,6 +343,11 @@ def test_collaborative_cdp_debug_workflow_and_permissions(monkeypatch):
             },
         ).json()
         pid = proj["id"]
+        for tok in (collab_tok, viewer_tok):
+            hdr = {"Authorization": f"Bearer {tok}"}
+            invs = client.get("/api/invitations/me", headers=hdr).json()
+            inv_id = next(i["id"] for i in invs if i["project_id"] == pid)
+            assert client.post(f"/api/invitations/{inv_id}/accept", headers=hdr).status_code == 200
         client.patch(
             f"/api/projects/{pid}/members/{viewer_me['id']}",
             headers=owner_h,

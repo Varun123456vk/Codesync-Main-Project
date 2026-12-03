@@ -34,6 +34,7 @@ def _setup_jwks(monkeypatch):
     monkeypatch.setattr(settings, "SUPABASE_JWKS_URL", f"{issuer}/.well-known/jwks.json")
     monkeypatch.setattr(settings, "SUPABASE_AUDIENCE", "authenticated")
     monkeypatch.setattr(settings, "RATE_LIMIT_PER_MINUTE", 1000)
+    monkeypatch.setattr(settings, "RATE_LIMIT_INVITE_PER_MINUTE", 1000)
 
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pub_jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key()))
@@ -98,6 +99,9 @@ def test_t1_same_line_concurrent_edits_and_latency(monkeypatch):
             },
         ).json()
         pid = proj["id"]
+        h_b = {"Authorization": f"Bearer {tok_b}"}
+        b_invs = client.get("/api/invitations/me", headers=h_b).json()
+        assert client.post(f"/api/invitations/{next(i['id'] for i in b_invs if i['project_id'] == pid)}/accept", headers=h_b).status_code == 200
         files = client.get(f"/api/projects/{pid}/files", headers=h_a).json()
         fid = files[0]["id"]
         room = f"{pid}:{fid}"
@@ -177,6 +181,9 @@ def test_t2_t9_three_users_multifile_and_server_restart_persistence(monkeypatch)
             },
         ).json()
         pid = proj["id"]
+        for hdr in headers[1:]:
+            invs = client.get("/api/invitations/me", headers=hdr).json()
+            assert client.post(f"/api/invitations/{next(i['id'] for i in invs if i['project_id'] == pid)}/accept", headers=hdr).status_code == 200
 
         created_files = []
         for idx in range(3):
@@ -288,6 +295,9 @@ def test_t7_notification_delivery_latency_benchmark(monkeypatch):
             json={"name": f"Bench_{uuid.uuid4().hex[:6]}", "programming_language": "JavaScript", "invite_emails": [prof_b["email"]]},
         ).json()
         pid = proj["id"]
+        h_b = {"Authorization": f"Bearer {tok_b}"}
+        b_invs = client.get("/api/invitations/me", headers=h_b).json()
+        assert client.post(f"/api/invitations/{next(i['id'] for i in b_invs if i['project_id'] == pid)}/accept", headers=h_b).status_code == 200
         f = client.post(
             f"/api/projects/{pid}/files",
             headers=h_a,

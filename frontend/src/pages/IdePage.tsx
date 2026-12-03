@@ -34,6 +34,7 @@ import {
   projectsApi,
   runsApi,
 } from '../services/api';
+import { InviteCollaboratorModal } from '../components/common/InviteCollaboratorModal';
 import type {
   CdpCallFrame,
   CdpDebugConsoleEntry,
@@ -41,7 +42,6 @@ import type {
   CodeChangedNotification,
   CodeChangeCheck,
   DebugSession,
-  MemberRole,
   Project,
   ProjectFile,
   ProjectRun,
@@ -124,8 +124,6 @@ export const IdePage: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
 
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState<MemberRole>('editor');
   const [rightTab, setRightTab] = useState<'collaborators' | 'debugger'>('collaborators');
   const [breakpointsByFile, setBreakpointsByFile] = useState<Record<string, number[]>>({});
   const [cdpSession, setCdpSession] = useState<CdpDebugSessionState>({
@@ -876,6 +874,10 @@ export const IdePage: React.FC = () => {
         activeFile.path.toLowerCase().endsWith('.cjs'))
   );
   const isViewer = project?.user_role === 'viewer';
+  const canInviteCollaborator =
+    project?.user_role === 'owner' ||
+    project?.user_role === 'admin' ||
+    (project?.owner_id != null && project.owner_id === user?.id);
   const isDebugOwner = Boolean(
     !cdpSession.active || (cdpSession.owner_user_id && cdpSession.owner_user_id === user?.id)
   );
@@ -1073,17 +1075,6 @@ export const IdePage: React.FC = () => {
     setTimeout(() => setToast(null), 2400);
   };
 
-  const handleSendInvite = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inviteEmail.trim()) return;
-    await projectsApi.invite(projectId, inviteEmail.trim(), inviteRole);
-    setInviteEmail('');
-    setInviteOpen(false);
-    setToast('Collaborator invitation sent.');
-    setTimeout(() => setToast(null), 2600);
-    await loadWorkspace();
-  };
-
   const collaboratorFilesMap = useMemo(() => {
     const map: Record<string, string[]> = {};
     for (const p of presence) {
@@ -1189,14 +1180,16 @@ export const IdePage: React.FC = () => {
             />
           </div>
 
-          <SecondaryButton
-            type="button"
-            onClick={() => setInviteOpen(true)}
-            className="!px-2.5 !py-1.5 !text-[12px]"
-          >
-            <UserPlus size={13} />
-            <span className="hidden sm:inline">Invite</span>
-          </SecondaryButton>
+          {canInviteCollaborator && (
+            <SecondaryButton
+              type="button"
+              onClick={() => setInviteOpen(true)}
+              className="!px-2.5 !py-1.5 !text-[12px]"
+            >
+              <UserPlus size={13} />
+              <span className="hidden sm:inline">Invite Collaborator</span>
+            </SecondaryButton>
+          )}
 
           <SecondaryButton
             type="button"
@@ -1859,14 +1852,16 @@ export const IdePage: React.FC = () => {
                 <span className="font-mono-code text-[10.5px] font-semibold uppercase tracking-wider text-[#6F7169] inline-flex items-center gap-1.5">
                   <Users size={13} /> COLLABORATORS ({combinedCollabs.length})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setInviteOpen(true)}
-                  className="p-1 rounded hover:bg-[#E6DED1] text-[#5C5E56] cursor-pointer"
-                  title="Invite collaborator"
-                >
-                  <UserPlus size={13} />
-                </button>
+                {canInviteCollaborator && (
+                  <button
+                    type="button"
+                    onClick={() => setInviteOpen(true)}
+                    className="p-1 rounded hover:bg-[#E6DED1] text-[#5C5E56] cursor-pointer"
+                    title="Invite Collaborator"
+                  >
+                    <UserPlus size={13} />
+                  </button>
+                )}
               </div>
               <div className="space-y-2">
                 {combinedCollabs.map((c) => (
@@ -1942,48 +1937,16 @@ export const IdePage: React.FC = () => {
         </aside>
       </div>
 
-      {/* Invite Collaborator Modal */}
-      <Modal
+      <InviteCollaboratorModal
         open={inviteOpen}
         onClose={() => setInviteOpen(false)}
-        title="Invite Collaborator"
-        subtitle={`Grant workspace access to ${project?.name || 'this project'}.`}
-        maxWidthClass="max-w-[440px]"
-      >
-        <form onSubmit={handleSendInvite} className="p-6 space-y-4">
-          <div>
-            <label className="block text-[12.5px] font-medium mb-1">
-              Collaborator Email
-            </label>
-            <input
-              type="email"
-              required
-              value={inviteEmail}
-              onChange={(e) => setInviteEmail(e.target.value)}
-              placeholder="sarah@example.com"
-              className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13px]"
-            />
-          </div>
-          <div>
-            <label className="block text-[12.5px] font-medium mb-1">Role</label>
-            <select
-              value={inviteRole}
-              onChange={(e) => setInviteRole(e.target.value as MemberRole)}
-              className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13px]"
-            >
-              <option value="editor">Editor</option>
-              <option value="admin">Admin</option>
-              <option value="viewer">Viewer</option>
-            </select>
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <SecondaryButton type="button" onClick={() => setInviteOpen(false)}>
-              Cancel
-            </SecondaryButton>
-            <PrimaryButton type="submit">Send Invite</PrimaryButton>
-          </div>
-        </form>
-      </Modal>
+        project={project}
+        onSent={() => {
+          setToast('Invitation sent. Copy the invite link or wait for acceptance.');
+          setTimeout(() => setToast(null), 3200);
+          loadWorkspace();
+        }}
+      />
       {/* Keyboard Shortcuts Modal */}
       <Modal
         open={shortcutsOpen}

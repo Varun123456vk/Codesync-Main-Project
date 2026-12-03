@@ -56,9 +56,11 @@ class RateLimitMiddleware:
     def reset(self) -> None:
         self._buckets.clear()
 
-    def _classify_limit(self, path: str) -> tuple[str, int]:
+    def _classify_limit(self, path: str, method: str = "GET") -> tuple[str, int]:
         if path.startswith("/api/auth"):
             return "auth", settings.RATE_LIMIT_AUTH_PER_MINUTE
+        if "/invitations" in path and (method in ("POST", "DELETE") or "/preview" in path):
+            return "invite", settings.RATE_LIMIT_INVITE_PER_MINUTE
         if "/run" in path or "/debug-sessions" in path:
             return "exec", settings.RATE_LIMIT_EXEC_PER_MINUTE
         return "api", settings.RATE_LIMIT_PER_MINUTE
@@ -80,7 +82,7 @@ class RateLimitMiddleware:
 
         client = scope.get("client")
         client_ip = client[0] if client else "unknown"
-        bucket_name, limit = self._classify_limit(path)
+        bucket_name, limit = self._classify_limit(path, method)
         if limit <= 0:
             await self.app(scope, receive, send)
             return

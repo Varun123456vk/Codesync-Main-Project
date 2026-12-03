@@ -43,7 +43,12 @@ class User(Base):
         return self.full_name or self.username
 
     owned_projects = relationship("Project", back_populates="owner", cascade="all, delete-orphan")
-    memberships = relationship("ProjectMember", back_populates="user", cascade="all, delete-orphan")
+    memberships = relationship(
+        "ProjectMember",
+        back_populates="user",
+        foreign_keys="ProjectMember.user_id",
+        cascade="all, delete-orphan",
+    )
     debug_sessions = relationship("DebugSession", back_populates="user")
 
 
@@ -58,6 +63,7 @@ class ProjectMember(Base):
         default=MemberRole.EDITOR,
         nullable=False,
     )
+    invited_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     joined_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     __table_args__ = (
@@ -65,4 +71,5 @@ class ProjectMember(Base):
     )
 
     project = relationship("Project", back_populates="members")
-    user = relationship("User", back_populates="memberships")
+    user = relationship("User", back_populates="memberships", foreign_keys=[user_id])
+    inviter = relationship("User", foreign_keys=[invited_by])

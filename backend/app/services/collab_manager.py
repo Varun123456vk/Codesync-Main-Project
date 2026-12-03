@@ -16,8 +16,10 @@ class CollaborationManager:
     """Manages WebSocket rooms for Yjs document sync and project-wide event notifications."""
 
     def __init__(self) -> None:
-        # key: "{project_id}:{file_id}" -> set of (websocket, client_info)
+        # key: "{project_id}:{file_id}" -> set of WebSocket
         self.doc_rooms: Dict[str, Set[WebSocket]] = {}
+        # doc websocket -> user_id for revoking access on member removal
+        self.doc_socket_users: Dict[WebSocket, str] = {}
         # latest binary sync states per doc room (list of raw Yjs sync update frames for replay)
         self.doc_updates: Dict[str, list[bytes]] = {}
         # live server-side Yjs CRDT docs & decoded plain-text mirrors per doc room
@@ -33,10 +35,12 @@ class CollaborationManager:
         self.project_presence: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self._lock = asyncio.Lock()
 
-    async def connect_doc(self, room_id: str, websocket: WebSocket) -> None:
+    async def connect_doc(self, room_id: str, websocket: WebSocket, user_id: Optional[str] = None) -> None:
         await websocket.accept()
         async with self._lock:
             self.doc_rooms.setdefault(room_id, set()).add(websocket)
+            if user_id:
+                self.doc_socket_users[websocket] = str(user_id)
             self.awareness_states.setdefault(room_id, {})
             updates = list(self.doc_updates.get(room_id, []))
             awareness_frames = list(self.awareness_states[room_id].values())
@@ -55,6 +59,7 @@ class CollaborationManager:
 
     async def disconnect_doc(self, room_id: str, websocket: WebSocket) -> None:
         async with self._lock:
+            self.doc_socket_users.pop(websocket, None)
             if room_id in self.doc_rooms:
                 self.doc_rooms[room_id].discard(websocket)
                 if not self.doc_rooms[room_id]:
@@ -213,6 +218,28 @@ class CollaborationManager:
         for peer in peers:
             try:
                 await peer.send_json(event)
+            except Exception:
+                pass
+
+    async def kick_user_from_project(self, project_id: str, user_id: str) -> None:
+        """Immediately revoke and close active project and Yjs WebSockets for a removed member."""
+        pid = str(project_id)
+        uid = str(user_id)
+        to_close: list[WebSocket] = []
+        async with self._lock:
+            sock_map = self.project_socket_users.get(pid, {})
+            for ws, mapped_uid in list(sock_map.items()):
+                if mapped_uid == uid:
+                    to_close.append(ws)
+            prefix = f"{pid}:"
+            for room_id, sockets in list(self.doc_rooms.items()):
+                if room_id.startswith(prefix):
+                    for ws in list(sockets):
+                        if self.doc_socket_users.get(ws) == uid:
+                            to_close.append(ws)
+        for ws in to_close:
+            try:
+                await ws.close(code=4403)
             except Exception:
                 pass
 

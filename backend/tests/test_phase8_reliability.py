@@ -137,6 +137,9 @@ def test_file_upload_ws_heartbeat_and_offline_yjs_reconnect(monkeypatch):
             },
         ).json()
         pid = proj["id"]
+        v_invs = client.get("/api/invitations/me", headers=h_v).json()
+        v_inv_id = next(i["id"] for i in v_invs if i["project_id"] == pid)
+        assert client.post(f"/api/invitations/{v_inv_id}/accept", headers=h_v).status_code == 200
         client.patch(
             f"/api/projects/{pid}/members/{prof_v['id']}",
             headers=h_a,
