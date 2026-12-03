@@ -251,6 +251,7 @@ export const TeamWorkspacePage: React.FC = () => {
               >
                 <option value="all">All Roles</option>
                 <option value="owner">Owner</option>
+                <option value="admin">Admin</option>
                 <option value="editor">Editor</option>
                 <option value="viewer">Viewer</option>
               </select>
@@ -624,6 +625,7 @@ export const TeamWorkspacePage: React.FC = () => {
                     className="flex-1 px-3 py-2 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[12.5px] font-medium"
                   >
                     <option value="owner">Role: Owner</option>
+                    <option value="admin">Role: Admin</option>
                     <option value="editor">Role: Editor</option>
                     <option value="viewer">Role: Viewer</option>
                   </select>

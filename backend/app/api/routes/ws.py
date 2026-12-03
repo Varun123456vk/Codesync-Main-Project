@@ -3,13 +3,12 @@ WebSocket routes for Yjs CRDT synchronization, awareness, and real-time project 
 """
 from uuid import UUID
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
-from sqlalchemy import select
 
-from app.core.security import decode_access_token
+from app.core.supabase_auth import verify_supabase_token, provision_or_sync_user
 from app.db.database import AsyncSessionLocal
-from app.models.user import User
 from app.models.revision import YjsDocumentState
 from app.services.collab_manager import collab_manager
+from sqlalchemy import select
 
 router = APIRouter(tags=["WebSocket Collaboration"])
 
@@ -28,11 +27,7 @@ async def yjs_document_ws(
     websocket: WebSocket,
     room_id: str,
 ):
-    """
-    Yjs WebSocket transport endpoint compatible with `y-websocket`.
-    Room ID format: `{project_id}:{file_id}` (or any document room string).
-    Restores persisted Yjs document snapshot on connect and persists updates on disconnect.
-    """
+    """Yjs WebSocket transport endpoint compatible with `y-websocket`."""
     parts = room_id.split(":")
     project_uuid = None
     file_uuid = None
@@ -83,7 +78,7 @@ async def project_events_ws(
     project_id: str,
     token: str = Query(default=""),
 ):
-    """Project-level channel for collaborator presence and source-revision change notifications."""
+    """Project-level WebSocket verifying Supabase JWT for collaborator presence and revision alerts."""
     user_info = {
         "user_id": "anonymous",
         "name": "Collaborator",
@@ -92,26 +87,25 @@ async def project_events_ws(
         "color": PRESENCE_COLORS[0],
     }
 
-    payload = decode_access_token(token) if token else None
     user_uuid = None
-    if payload and payload.get("sub"):
+    if token:
         try:
-            user_uuid = UUID(payload["sub"])
+            identity = await verify_supabase_token(token)
             async with AsyncSessionLocal() as db:
-                res = await db.execute(select(User).where(User.id == user_uuid))
-                u = res.scalar_one_or_none()
-                if u:
-                    display = u.name or u.username
-                    color = PRESENCE_COLORS[hash(str(u.id)) % len(PRESENCE_COLORS)]
-                    user_info = {
-                        "user_id": str(u.id),
-                        "name": display,
-                        "initials": _initials(display),
-                        "active_file": "src/app.py",
-                        "color": color,
-                    }
+                u = await provision_or_sync_user(identity, db)
+                user_uuid = u.id
+                display = u.full_name or u.username
+                color = PRESENCE_COLORS[hash(str(u.id)) % len(PRESENCE_COLORS)]
+                user_info = {
+                    "user_id": str(u.id),
+                    "name": display,
+                    "initials": _initials(display),
+                    "active_file": "src/app.py",
+                    "color": color,
+                }
         except Exception:
-            pass
+            await websocket.close(code=4401)
+            return
 
     await collab_manager.connect_project(project_id, websocket, user_info)
     try:

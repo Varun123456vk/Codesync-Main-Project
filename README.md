@@ -8,8 +8,9 @@ CodeSync is a real-time collaborative cloud IDE built with **React**, **TypeScri
 
 | Screen | Route | Description |
 | :--- | :--- | :--- |
-| **1. Login** | `/login` | Two-column Terra layout with feature cards, email/password sign-in, password visibility toggle, session persistence toggle, and JWT auth. |
-| **2. Registration** | `/register` | Two-column layout with capability cards, mesh topology snapshot, full name/email/password validation, password strength meter, and terms agreement. |
+| **1. Login** | `/login` | Two-column Terra layout with Supabase email/password sign-in, Forgot Password modal, Google OAuth button, and session persistence. |
+| **2. Registration** | `/register` | Two-column layout with capability cards, mesh topology snapshot, Supabase `signUp()` with `full_name` metadata, password strength meter, and email verification handling. |
+| **Auth Callback & Reset** | `/auth/callback`, `/reset-password` | Handles Supabase OAuth/email confirmation redirects and password recovery updates. |
 | **3. Projects Dashboard** | `/dashboard` | Workspace sidebar, search, welcome banner, live statistics tiles, filter/sort/grid-list controls, project cards, recent activity, and workspace info. |
 | **4. Create Project** | `/projects/new` (modal) | 3-step modal over Dashboard: Project Info & icon picker, Language & Template selection, Private/Shared visibility & collaborator invite chips. |
 | **5. Main Collaborative IDE** | `/projects/:projectId/ide` | Light Terra shell with dark green-black Monaco Editor, Yjs CRDT + awareness cursors, Explorer tree, file tabs, live Collaborators & Activity panel, and isolated Python execution Terminal. |
@@ -30,7 +31,9 @@ CodeSync is a real-time collaborative cloud IDE built with **React**, **TypeScri
 ## Setup & Startup Commands
 
 ### 1. Environment Configuration
-Copy `.env.example` to `.env` in `codesync/` and update credentials if needed.
+1. Copy `codesync/.env.example` to `codesync/.env` and set your PostgreSQL and Supabase JWKS settings (`SUPABASE_URL`, `SUPABASE_ISSUER`, `SUPABASE_JWKS_URL`).
+2. Copy `codesync/frontend/.env.example` to `codesync/frontend/.env` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`.
+3. See [SUPABASE_SETUP.md](./SUPABASE_SETUP.md) for Supabase Dashboard redirect URLs and provider configuration.
 
 ### 2. Backend Setup & Startup
 ```powershell

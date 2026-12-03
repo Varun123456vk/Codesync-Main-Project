@@ -1,50 +1,78 @@
 """
-Comprehensive automated tests for CodeSync:
-- Authentication & Authorization
-- Project Management & Permissions
+Comprehensive automated tests for CodeSync with Supabase JWT Auth:
+- Project CRUD & Role-based Permissions (Owner, Admin, Editor, Viewer)
 - Isolated Python Execution & Step Debugging
 - Source-Revision Awareness (Continue vs Restart on latest revision)
 - Real-Time WebSocket Sync
 """
+import json
+import time
 import uuid
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import AsyncClient, ASGITransport
 from starlette.testclient import TestClient
 
+from app.core.config import settings
+from app.core.supabase_auth import jwks_cache
 from app.main import app
 
 
-async def _register_and_login(client: AsyncClient, prefix: str):
-    uid = uuid.uuid4().hex[:8]
-    email = f"{prefix}_{uid}@codesync.io"
-    username = f"{prefix}_{uid}"
-    password = "TestPassword123!"
-    reg = await client.post(
-        "/api/auth/register",
-        json={"name": f"{prefix.title()} User", "email": email, "username": username, "password": password},
+def _setup_test_jwks(monkeypatch):
+    issuer = "https://demo-project.supabase.co/auth/v1"
+    monkeypatch.setattr(settings, "SUPABASE_URL", "https://demo-project.supabase.co")
+    monkeypatch.setattr(settings, "SUPABASE_ISSUER", issuer)
+    monkeypatch.setattr(settings, "SUPABASE_JWKS_URL", f"{issuer}/.well-known/jwks.json")
+    monkeypatch.setattr(settings, "SUPABASE_AUDIENCE", "authenticated")
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pub_jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key()))
+    pub_jwk["kid"] = "e2e-key-1"
+    pub_jwk["use"] = "sig"
+    pub_jwk["alg"] = "RS256"
+    jwks_cache.set_keys_for_test({"keys": [pub_jwk]})
+    return private_key, issuer
+
+
+async def _provision_supabase_user(client: AsyncClient, private_key, issuer: str, prefix: str):
+    sb_uid = str(uuid.uuid4())
+    email = f"{prefix}_{sb_uid[:8]}@codesync.io"
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "sub": sb_uid,
+            "email": email,
+            "aud": "authenticated",
+            "iss": issuer,
+            "iat": now,
+            "exp": now + 3600,
+            "user_metadata": {"full_name": f"{prefix.title()} User"},
+        },
+        private_key,
+        algorithm="RS256",
+        headers={"kid": "e2e-key-1"},
     )
-    assert reg.status_code == 201, reg.text
-    login = await client.post(
-        "/api/auth/login",
-        json={"username_or_email": email, "password": password},
+    me_res = await client.get(
+        "/api/auth/me", headers={"Authorization": f"Bearer {token}"}
     )
-    assert login.status_code == 200, login.text
-    return login.json()["access_token"], reg.json()
+    assert me_res.status_code == 200, me_res.text
+    return token, me_res.json()
 
 
 @pytest.mark.asyncio
-async def test_project_crud_and_permissions():
+async def test_project_crud_and_permissions(monkeypatch):
+    private_key, issuer = _setup_test_jwks(monkeypatch)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        owner_token, _ = await _register_and_login(client, "owner")
-        viewer_token, viewer_user = await _register_and_login(client, "viewer")
-        outsider_token, _ = await _register_and_login(client, "outsider")
+        owner_token, _ = await _provision_supabase_user(client, private_key, issuer, "owner")
+        viewer_token, viewer_user = await _provision_supabase_user(client, private_key, issuer, "viewer")
+        outsider_token, _ = await _provision_supabase_user(client, private_key, issuer, "outsider")
 
         owner_headers = {"Authorization": f"Bearer {owner_token}"}
         viewer_headers = {"Authorization": f"Bearer {viewer_token}"}
         outsider_headers = {"Authorization": f"Bearer {outsider_token}"}
 
-        # 1. Create Project
         proj_name = f"TestProj_{uuid.uuid4().hex[:6]}"
         res = await client.post(
             "/api/projects",
@@ -63,7 +91,6 @@ async def test_project_crud_and_permissions():
         project = res.json()
         pid = project["id"]
 
-        # 2. Duplicate name rejected
         dup = await client.post(
             "/api/projects",
             headers=owner_headers,
@@ -71,11 +98,9 @@ async def test_project_crud_and_permissions():
         )
         assert dup.status_code == 400
 
-        # 3. Outsider blocked from private project
         outsider_get = await client.get(f"/api/projects/{pid}", headers=outsider_headers)
         assert outsider_get.status_code == 403
 
-        # 4. Change invited member to Viewer and confirm edit blocked
         mem_upd = await client.patch(
             f"/api/projects/{pid}/members/{viewer_user['id']}",
             headers=owner_headers,
@@ -91,7 +116,6 @@ async def test_project_crud_and_permissions():
         )
         assert viewer_create_file.status_code == 403
 
-        # 5. Owner updates and deletes project
         patch_res = await client.patch(
             f"/api/projects/{pid}",
             headers=owner_headers,
@@ -105,10 +129,11 @@ async def test_project_crud_and_permissions():
 
 
 @pytest.mark.asyncio
-async def test_isolated_execution_debugging_and_revision_divergence():
+async def test_isolated_execution_debugging_and_revision_divergence(monkeypatch):
+    private_key, issuer = _setup_test_jwks(monkeypatch)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        token, _ = await _register_and_login(client, "debugger")
+        token, _ = await _provision_supabase_user(client, private_key, issuer, "debugger")
         headers = {"Authorization": f"Bearer {token}"}
 
         proj_res = await client.post(
@@ -123,7 +148,6 @@ async def test_isolated_execution_debugging_and_revision_divergence():
         assert proj_res.status_code == 201
         pid = proj_res.json()["id"]
 
-        # Create clean Python file for debugging
         code_v1 = (
             "items = [10, 20, 30]\n"
             "total = 0\n"
@@ -141,7 +165,6 @@ async def test_isolated_execution_debugging_and_revision_divergence():
         fid = file_v1["id"]
         rev1 = file_v1["revision"]
 
-        # 1. Isolated run
         run_res = await client.post(
             f"/api/projects/{pid}/run",
             headers=headers,
@@ -150,7 +173,6 @@ async def test_isolated_execution_debugging_and_revision_divergence():
         assert run_res.status_code == 200
         assert "TOTAL=60" in run_res.json()["stdout"]
 
-        # 2. Start Debug Session with breakpoint at line 4
         dbg_res = await client.post(
             f"/api/projects/{pid}/debug-sessions",
             headers=headers,
@@ -164,7 +186,6 @@ async def test_isolated_execution_debugging_and_revision_divergence():
         assert session["source_revision"] == rev1
         assert "total" in session["variables"].get("locals", {})
 
-        # 3. Evaluate expression & step over
         eval_res = await client.post(
             f"/api/debug-sessions/{sid}/evaluate",
             headers=headers,
@@ -176,7 +197,6 @@ async def test_isolated_execution_debugging_and_revision_divergence():
         step_res = await client.post(f"/api/debug-sessions/{sid}/step-over", headers=headers)
         assert step_res.status_code == 200
 
-        # 4. Modify shared file -> Revision diverges!
         code_v2 = (
             "items = [10, 20, 30, 40]\n"
             "total = 0\n"
@@ -193,7 +213,6 @@ async def test_isolated_execution_debugging_and_revision_divergence():
         rev2 = upd_res.json()["revision"]
         assert rev2 > rev1
 
-        # 5. Check revision divergence detection
         chk_res = await client.get(f"/api/debug-sessions/{sid}/revision-status", headers=headers)
         assert chk_res.status_code == 200
         chk = chk_res.json()
@@ -201,20 +220,17 @@ async def test_isolated_execution_debugging_and_revision_divergence():
         assert chk["session_revision"] == rev1
         assert chk["current_revision"] == rev2
 
-        # 6. Check diff endpoint
         diff_res = await client.get(f"/api/projects/{pid}/files/{fid}/diff", headers=headers)
         assert diff_res.status_code == 200
         assert diff_res.json()["added_count"] >= 1
         assert diff_res.json()["removed_count"] >= 1
 
-        # 7. Restart debug session -> picks up rev2!
         restart_res = await client.post(f"/api/debug-sessions/{sid}/restart", headers=headers)
-        assert restart_res.status_code == 201 or restart_res.status_code == 200
+        assert restart_res.status_code in (200, 201)
         new_sess = restart_res.json()
         assert new_sess["source_revision"] == rev2
         assert new_sess["id"] != sid
 
-        # Stop new session cleanly
         stop_res = await client.post(f"/api/debug-sessions/{new_sess['id']}/stop", headers=headers)
         assert stop_res.status_code == 200
 
@@ -224,7 +240,6 @@ def test_websocket_yjs_relay_two_clients():
     with TestClient(app) as client:
         with client.websocket_connect(f"/ws/yjs/{room}") as ws1:
             with client.websocket_connect(f"/ws/yjs/{room}") as ws2:
-                # Yjs sync update frame (msg_type=0, subtype=2)
                 sample_frame = bytes([0, 2, 1, 2, 3, 4])
                 ws1.send_bytes(sample_frame)
                 received = ws2.receive_bytes()

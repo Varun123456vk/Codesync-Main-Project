@@ -3,6 +3,8 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
+import { AuthCallbackPage } from './pages/AuthCallbackPage';
+import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { TeamWorkspacePage } from './pages/TeamWorkspacePage';
 import { IdePage } from './pages/IdePage';
@@ -12,7 +14,7 @@ import { ChangesPage } from './pages/ChangesPage';
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const { user, loading } = useAuth();
+  const { isAuthenticated, loading, passwordRecoveryMode } = useAuth();
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#FAF6F0] text-[#6F7169] text-[14px]">
@@ -20,7 +22,10 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
       </div>
     );
   }
-  if (!user) {
+  if (passwordRecoveryMode) {
+    return <Navigate to="/reset-password" replace />;
+  }
+  if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
   }
   return <>{children}</>;
@@ -29,7 +34,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
 const PublicOnlyRoute: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const { user, loading } = useAuth();
+  const { isAuthenticated, loading } = useAuth();
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#FAF6F0] text-[#6F7169] text-[14px]">
@@ -37,7 +42,7 @@ const PublicOnlyRoute: React.FC<{ children: React.ReactNode }> = ({
       </div>
     );
   }
-  if (user) {
+  if (isAuthenticated) {
     return <Navigate to="/dashboard" replace />;
   }
   return <>{children}</>;
@@ -64,6 +69,8 @@ export function App() {
               </PublicOnlyRoute>
             }
           />
+          <Route path="/auth/callback" element={<AuthCallbackPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route
             path="/dashboard"
             element={

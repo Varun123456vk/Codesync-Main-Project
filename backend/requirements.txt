@@ -11,24 +11,19 @@ alembic==1.15.2
 pydantic[email]==2.11.3
 pydantic-settings>=2.2.0
 
-# Auth
-python-jose[cryptography]==3.4.0
-passlib[bcrypt]==1.7.4
-bcrypt>=4.0.0,<4.2.0
+# Supabase JWT & Crypto Auth
+pyjwt[crypto]>=2.10.0
+cryptography>=44.0.0
 python-multipart==0.0.20
 
 # WebSocket
 websockets==15.0.1
 
-# Debugging
+# Debugging & Process Management
 debugpy==1.8.14
-
-# Process Management
 psutil==7.0.0
 
-# Testing
+# Testing & HTTP
 httpx==0.28.1
 pytest==8.3.5
 pytest-asyncio==0.26.0
-
-# CORS

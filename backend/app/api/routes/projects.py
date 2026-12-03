@@ -297,7 +297,7 @@ async def invite_to_project(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await verify_project_access(project_id, current_user, db, MemberRole.OWNER)
+    project = await verify_project_access(project_id, current_user, db, MemberRole.ADMIN)
     user_res = await db.execute(select(User).where(User.email == invite_in.email))
     invited_user = user_res.scalar_one_or_none()
     if invited_user:
@@ -343,7 +343,7 @@ async def update_member_role(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await verify_project_access(project_id, current_user, db, MemberRole.OWNER)
+    project = await verify_project_access(project_id, current_user, db, MemberRole.ADMIN)
     res = await db.execute(
         select(ProjectMember)
         .options(selectinload(ProjectMember.user))
@@ -380,7 +380,7 @@ async def remove_member(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    project = await verify_project_access(project_id, current_user, db, MemberRole.OWNER)
+    project = await verify_project_access(project_id, current_user, db, MemberRole.ADMIN)
     res = await db.execute(
         select(ProjectMember).where(
             ProjectMember.project_id == project_id,

@@ -1,5 +1,7 @@
 """
 User and Membership database models.
+Uses Supabase Auth UUID (`supabase_user_id`) as external identity.
+No password hashes are stored in the CodeSync application database.
 """
 import uuid
 import enum
@@ -13,6 +15,7 @@ from app.db.database import Base
 
 class MemberRole(str, enum.Enum):
     OWNER = "owner"
+    ADMIN = "admin"
     EDITOR = "editor"
     VIEWER = "viewer"
 
@@ -21,10 +24,11 @@ class User(Base):
     __tablename__ = "users"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
-    name = Column(String(100), nullable=False, default="")
+    supabase_user_id = Column(UUID(as_uuid=True), unique=True, nullable=False, index=True)
+    full_name = Column(String(100), nullable=False, default="")
     email = Column(String(255), unique=True, nullable=False, index=True)
     username = Column(String(50), unique=True, nullable=False, index=True)
-    password_hash = Column(String(255), nullable=False)
+    avatar_url = Column(String(500), nullable=True)
     status = Column(String(20), nullable=False, default="Online")
     last_active = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -33,6 +37,10 @@ class User(Base):
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
     )
+
+    @property
+    def name(self) -> str:
+        return self.full_name or self.username
 
     owned_projects = relationship("Project", back_populates="owner", cascade="all, delete-orphan")
     memberships = relationship("ProjectMember", back_populates="user", cascade="all, delete-orphan")

@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   Bug,
+  CheckCircle2,
   Code2,
   Eye,
   EyeOff,
@@ -13,6 +14,7 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { isSupabaseConfigured } from '../lib/supabase';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
 
 function getPasswordStrength(pw: string): { score: number; label: string } {
@@ -27,7 +29,7 @@ function getPasswordStrength(pw: string): { score: number; label: string } {
 }
 
 export const RegisterPage: React.FC = () => {
-  const { register } = useAuth();
+  const { signUp, signInWithGoogle } = useAuth();
   const navigate = useNavigate();
 
   const [fullName, setFullName] = useState('');
@@ -39,12 +41,14 @@ export const RegisterPage: React.FC = () => {
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmationMsg, setConfirmationMsg] = useState<string | null>(null);
 
   const strength = useMemo(() => getPasswordStrength(password), [password]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setConfirmationMsg(null);
     if (fullName.trim().length < 2) {
       setError('Please enter your full name.');
       return;
@@ -68,17 +72,42 @@ export const RegisterPage: React.FC = () => {
 
     setLoading(true);
     try {
-      await register(fullName.trim(), email.trim(), password);
-      navigate('/dashboard');
+      const { needsEmailConfirmation } = await signUp(
+        fullName.trim(),
+        email.trim(),
+        password
+      );
+      if (needsEmailConfirmation) {
+        setConfirmationMsg(
+          `Account created! We sent a verification link to ${email.trim()}. Please confirm your email before signing in.`
+        );
+      } else {
+        navigate('/dashboard');
+      }
     } catch (err: any) {
-      const detail = err?.response?.data?.detail;
       setError(
-        typeof detail === 'string'
-          ? detail
-          : 'Could not create account. Try a different email.'
+        err?.message || 'Could not create account. Please verify your details.'
       );
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleGoogleSignUp = async () => {
+    setError(null);
+    if (!isSupabaseConfigured) {
+      setError(
+        'Google OAuth is unavailable until VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY are configured.'
+      );
+      return;
+    }
+    try {
+      await signInWithGoogle();
+    } catch (err: any) {
+      setError(
+        err?.message ||
+          'Google OAuth sign-in is not enabled in this Supabase project.'
+      );
     }
   };
 
@@ -117,7 +146,6 @@ export const RegisterPage: React.FC = () => {
               </p>
             </div>
 
-            {/* 3 Capability Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
               {[
                 {
@@ -169,7 +197,6 @@ export const RegisterPage: React.FC = () => {
               ))}
             </div>
 
-            {/* Topology Snapshot */}
             <div className="rounded-[14px] bg-[#F5F1EA] border border-[#E6DED1] p-4">
               <div className="flex items-center justify-between text-[10.5px] font-mono-code text-[#6F7169] uppercase tracking-wider mb-3">
                 <span className="inline-flex items-center gap-1.5">
@@ -234,9 +261,24 @@ export const RegisterPage: React.FC = () => {
                 Get started with collaborative coding in seconds.
               </p>
 
+              {!isSupabaseConfigured && (
+                <div className="mt-4 p-3 rounded-[10px] bg-[#FCF4E1] border border-[#EAD7A7] text-[12px] text-[#8E6826]">
+                  Configure <code className="font-mono-code">VITE_SUPABASE_URL</code>{' '}
+                  and <code className="font-mono-code">VITE_SUPABASE_PUBLISHABLE_KEY</code>{' '}
+                  in <code className="font-mono-code">frontend/.env</code> to register.
+                </div>
+              )}
+
               {error && (
                 <div className="mt-4 p-3 rounded-[10px] bg-[#FDECEB] border border-[#F4C7C3] text-[12.5px] text-[#B33A34]">
                   {error}
+                </div>
+              )}
+
+              {confirmationMsg && (
+                <div className="mt-4 p-3.5 rounded-[10px] bg-[#E5F3E9] border border-[#CBEAD2] text-[12.5px] text-[#2F6340] flex items-start gap-2">
+                  <CheckCircle2 size={16} className="shrink-0 mt-0.5" />
+                  <span>{confirmationMsg}</span>
                 </div>
               )}
 
@@ -304,7 +346,6 @@ export const RegisterPage: React.FC = () => {
                       {showPw ? <EyeOff size={15} /> : <Eye size={15} />}
                     </button>
                   </div>
-                  {/* Password strength bars */}
                   <div className="mt-2">
                     <div className="flex items-center justify-between text-[11px] text-[#6F7169] mb-1">
                       <span>Password strength:</span>
@@ -398,12 +439,11 @@ export const RegisterPage: React.FC = () => {
 
               <button
                 type="button"
-                disabled
-                title="Google OAuth is not configured in local environment"
-                className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] text-[#6F7169] text-[13px] font-medium flex items-center justify-center gap-2.5 opacity-70 cursor-not-allowed"
+                onClick={handleGoogleSignUp}
+                className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
               >
                 <span className="font-bold text-[#4285F4]">G</span>
-                <span>Continue with Google (OAuth Unconfigured)</span>
+                <span>Continue with Google</span>
               </button>
 
               <p className="mt-4 text-center text-[12.5px] text-[#6F7169]">
@@ -424,7 +464,7 @@ export const RegisterPage: React.FC = () => {
         <div className="flex items-center gap-3 flex-wrap">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-[#4A7C59]" />
-            Environment: Local Workspace
+            Auth: Supabase JWKS
           </span>
           <span>•</span>
           <span>Protocol: WebSockets (Yjs CRDT)</span>

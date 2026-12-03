@@ -1,10 +1,13 @@
-export type MemberRole = 'owner' | 'editor' | 'viewer';
+export type MemberRole = 'owner' | 'admin' | 'editor' | 'viewer';
 
 export interface User {
   id: string;
+  supabase_user_id?: string;
+  full_name?: string;
   name: string;
   email: string;
   username: string;
+  avatar_url?: string | null;
   status: string;
   last_active?: string | null;
   created_at: string;

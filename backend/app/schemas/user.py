@@ -1,38 +1,25 @@
 """
-Pydantic schemas for User authentication and profiles.
+Pydantic schemas for User profiles authenticated via Supabase Auth.
 """
 from uuid import UUID
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr
 
 
-class UserRegister(BaseModel):
-    name: Optional[str] = Field(None, min_length=1, max_length=100)
-    email: EmailStr
-    username: Optional[str] = Field(None, min_length=3, max_length=50)
-    password: str = Field(..., min_length=6)
-
-
-class UserLogin(BaseModel):
-    username_or_email: str
-    password: str
-
-
-class Token(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
-    user_id: UUID
-    username: str
-    name: str
-    email: EmailStr
+class UserProfileUpdate(BaseModel):
+    full_name: Optional[str] = None
+    avatar_url: Optional[str] = None
 
 
 class UserResponse(BaseModel):
     id: UUID
+    supabase_user_id: UUID
+    full_name: str
     name: str
     email: EmailStr
     username: str
+    avatar_url: Optional[str] = None
     status: str = "Online"
     last_active: Optional[datetime] = None
     created_at: datetime

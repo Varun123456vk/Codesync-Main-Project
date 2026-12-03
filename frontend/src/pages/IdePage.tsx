@@ -20,7 +20,7 @@ import {
   WS_BASE_URL,
   debugApi,
   filesApi,
-  getStoredToken,
+  getAccessToken,
   projectsApi,
 } from '../services/api';
 import type {
@@ -133,36 +133,42 @@ export const IdePage: React.FC = () => {
   // Project WebSocket for presence & revision notifications
   useEffect(() => {
     if (!projectId) return;
-    const token = getStoredToken() || '';
-    const ws = new WebSocket(
-      `${WS_BASE_URL}/ws/projects/${projectId}?token=${encodeURIComponent(token)}`
-    );
-    projectWsRef.current = ws;
+    let active = true;
+    let ws: WebSocket | null = null;
 
-    ws.onmessage = async (event) => {
-      try {
-        const msg = JSON.parse(event.data);
-        if (msg.type === 'presence' && Array.isArray(msg.collaborators)) {
-          setPresence(msg.collaborators);
-        } else if (msg.type === 'revision_updated') {
-          const [revList, proj] = await Promise.all([
-            filesApi.revisions(projectId),
-            projectsApi.get(projectId),
-          ]);
-          setRevisions(revList);
-          setProject(proj);
-          if (activeDebug) {
-            const chk = await debugApi.revisionStatus(activeDebug.id);
-            setRevCheck(chk);
+    getAccessToken().then((token) => {
+      if (!active) return;
+      ws = new WebSocket(
+        `${WS_BASE_URL}/ws/projects/${projectId}?token=${encodeURIComponent(token || '')}`
+      );
+      projectWsRef.current = ws;
+
+      ws.onmessage = async (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'presence' && Array.isArray(msg.collaborators)) {
+            setPresence(msg.collaborators);
+          } else if (msg.type === 'revision_updated') {
+            const [revList, proj] = await Promise.all([
+              filesApi.revisions(projectId),
+              projectsApi.get(projectId),
+            ]);
+            setRevisions(revList);
+            setProject(proj);
+            if (activeDebug) {
+              const chk = await debugApi.revisionStatus(activeDebug.id);
+              setRevCheck(chk);
+            }
           }
+        } catch {
+          // ignore malformed frames
         }
-      } catch {
-        // ignore malformed frames
-      }
-    };
+      };
+    });
 
     return () => {
-      ws.close();
+      active = false;
+      ws?.close();
       projectWsRef.current = null;
     };
   }, [projectId, activeDebug?.id]);

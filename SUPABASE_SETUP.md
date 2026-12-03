@@ -20,18 +20,21 @@ Copy `codesync/frontend/.env.example` to `codesync/frontend/.env` and supply you
 ```bash
 # codesync/frontend/.env
 VITE_SUPABASE_URL=https://<your-project-ref>.supabase.co
-VITE_SUPABASE_PUBLISHABLE_KEY=<your-anon-publishable-key>
-VITE_SUPABASE_ANON_KEY=<your-anon-publishable-key>
-VITE_API_URL=http://127.0.0.1:8000
+VITE_SUPABASE_PUBLISHABLE_KEY=<your-publishable-or-anon-key>
+VITE_API_URL=http://127.0.0.1:8000/api
+VITE_WS_URL=ws://127.0.0.1:8000
 ```
 
 And in `codesync/.env`:
 
 ```bash
-# Backend Supabase Verification
+# Backend Supabase JWKS Verification
 SUPABASE_URL=https://<your-project-ref>.supabase.co
-SUPABASE_JWT_SECRET=<your-supabase-jwt-secret>
+SUPABASE_ISSUER=https://<your-project-ref>.supabase.co/auth/v1
+SUPABASE_JWKS_URL=https://<your-project-ref>.supabase.co/auth/v1/.well-known/jwks.json
 SUPABASE_AUDIENCE=authenticated
+# Optional fallback only if using legacy symmetric HS256 JWTs:
+SUPABASE_JWT_SECRET=
 ```
 
 > **Security Note:** Never expose the `service_role` key or database password in frontend environment files.

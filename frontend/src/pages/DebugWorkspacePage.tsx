@@ -22,7 +22,7 @@ import {
   WS_BASE_URL,
   debugApi,
   filesApi,
-  getStoredToken,
+  getAccessToken,
   projectsApi,
 } from '../services/api';
 import type {
@@ -108,23 +108,30 @@ export const DebugWorkspacePage: React.FC = () => {
   // Listen to real-time revision divergence events over project WebSocket
   useEffect(() => {
     if (!projectId) return;
-    const token = getStoredToken() || '';
-    const ws = new WebSocket(
-      `${WS_BASE_URL}/ws/projects/${projectId}?token=${encodeURIComponent(token)}`
-    );
-    ws.onmessage = async (evt) => {
-      try {
-        const msg = JSON.parse(evt.data);
-        if (msg.type === 'revision_updated' && session) {
-          setBannerDismissed(false);
-          const chk = await debugApi.revisionStatus(session.id);
-          setRevCheck(chk);
+    let active = true;
+    let ws: WebSocket | null = null;
+    getAccessToken().then((token) => {
+      if (!active) return;
+      ws = new WebSocket(
+        `${WS_BASE_URL}/ws/projects/${projectId}?token=${encodeURIComponent(token || '')}`
+      );
+      ws.onmessage = async (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === 'revision_updated' && session) {
+            setBannerDismissed(false);
+            const chk = await debugApi.revisionStatus(session.id);
+            setRevCheck(chk);
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
-      }
+      };
+    });
+    return () => {
+      active = false;
+      ws?.close();
     };
-    return () => ws.close();
   }, [projectId, session?.id]);
 
   const activeFile = useMemo(

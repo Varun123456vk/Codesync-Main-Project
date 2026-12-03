@@ -1,13 +1,14 @@
 """
 Seed script to populate realistic initial CodeSync workspace data in PostgreSQL.
+Uses deterministic Supabase-compatible UUIDs; stores NO password hashes.
 Idempotent: skips seeding if projects already exist.
 """
 import asyncio
 import json
+import uuid
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import select, func
 
-from app.core.security import hash_password
 from app.db.database import AsyncSessionLocal, engine, Base
 import app.models  # noqa: F401
 from app.models.user import User, ProjectMember, MemberRole
@@ -20,7 +21,6 @@ from app.models.revision import SourceRevisionEvent
 APP_PY_REV24 = '''from flask import Flask, jsonify, request
 
 app = Flask(__name__)
-# In-memory distributed catalog store for demo
 products = [
     {"id": 1, "name": "Laptop", "price": 55000},
     {"id": 2, "name": "Keyboard", "price": 1500}
@@ -29,22 +29,11 @@ products = [
 @app.route("/api/products", methods=["GET"])
 def get_products():
     return jsonify(products)
-
-@app.route("/api/products/<int:product_id>")
-def get_product(product_id):
-    product = next((item for item in products if item["id"] == product_id), None)
-    if product is None:
-        return jsonify({"error": "Product not found"}), 404
-    return jsonify(product)
-
-if __name__ == "__main__":
-    app.run(debug=True)
 '''
 
 APP_PY_REV25 = '''from flask import Flask, jsonify, request
 
 app = Flask(__name__)
-# In-memory distributed catalog store for demo
 products = [
     {"id": 1, "name": "Laptop", "price": 55000},
     {"id": 2, "name": "Keyboard", "price": 1500}
@@ -54,16 +43,6 @@ products = [
 def get_products():
     result = [p for p in products if p["price"] > 1000]
     return jsonify(result)
-
-@app.route("/api/products/<int:product_id>")
-def get_product(product_id):
-    product = next((item for item in products if item["id"] == product_id), None)
-    if product is None:
-        return jsonify({"error": "Product not found"}), 404
-    return jsonify(product)
-
-if __name__ == "__main__":
-    app.run(debug=True)
 '''
 
 DEBUG_SCRIPT_REV24 = '''products = [
@@ -110,33 +89,29 @@ async def seed() -> None:
 
         now = datetime.now(timezone.utc)
         users_spec = [
-            ("Varun Kumar", "varun@example.com", "varun", "CodeSync123!", "Online", now),
-            ("Alex Morgan", "alex@example.com", "alex_morgan", "CodeSync123!", "Online", now),
-            ("Sarah Wilson", "sarah@example.com", "sarah_wilson", "CodeSync123!", "Online", now),
-            ("David Lee", "david@example.com", "david_lee", "CodeSync123!", "Away", now - timedelta(minutes=10)),
-            ("Emma Johnson", "emma@example.com", "emma_johnson", "CodeSync123!", "Offline", now - timedelta(days=1)),
-            ("James Brown", "james@example.com", "james_brown", "CodeSync123!", "Online", now),
+            ("Varun Kumar", "varun@example.com", "varun", "Online", now),
+            ("Alex Morgan", "alex@example.com", "alex_morgan", "Online", now),
+            ("Sarah Wilson", "sarah@example.com", "sarah_wilson", "Online", now),
+            ("David Lee", "david@example.com", "david_lee", "Away", now - timedelta(minutes=10)),
+            ("Emma Johnson", "emma@example.com", "emma_johnson", "Offline", now - timedelta(days=1)),
+            ("James Brown", "james@example.com", "james_brown", "Online", now),
         ]
 
         users_by_email: dict[str, User] = {}
-        for name, email, uname, pw, st, la in users_spec:
+        for full_name, email, uname, st, la in users_spec:
             res = await db.execute(select(User).where(User.email == email))
             u = res.scalar_one_or_none()
             if not u:
                 u = User(
-                    name=name,
+                    supabase_user_id=uuid.uuid5(uuid.NAMESPACE_DNS, f"codesync:{email}"),
+                    full_name=full_name,
                     email=email,
                     username=uname,
-                    password_hash=hash_password(pw),
                     status=st,
                     last_active=la,
                 )
                 db.add(u)
                 await db.flush()
-            else:
-                u.name = name
-                u.status = st
-                u.last_active = la
             users_by_email[email] = u
 
         varun = users_by_email["varun@example.com"]
@@ -146,7 +121,6 @@ async def seed() -> None:
         emma = users_by_email["emma@example.com"]
         james = users_by_email["james@example.com"]
 
-        # 4 Workspace Projects matching Projects Dashboard screenshot
         p1 = Project(
             name="E-Commerce Platform",
             description="A collaborative e-commerce application with microservices, checkout pipeline, and catalog APIs.",
@@ -198,14 +172,13 @@ async def seed() -> None:
         db.add_all([p1, p2, p3, p4])
         await db.flush()
 
-        # Memberships
-        memberships = [
+        for pid, uid, role in [
             (p1.id, varun.id, MemberRole.OWNER),
             (p1.id, alex.id, MemberRole.OWNER),
-            (p1.id, sarah.id, MemberRole.EDITOR),
+            (p1.id, sarah.id, MemberRole.ADMIN),
             (p1.id, david.id, MemberRole.EDITOR),
             (p2.id, varun.id, MemberRole.OWNER),
-            (p2.id, sarah.id, MemberRole.EDITOR),
+            (p2.id, sarah.id, MemberRole.ADMIN),
             (p2.id, emma.id, MemberRole.EDITOR),
             (p2.id, james.id, MemberRole.VIEWER),
             (p3.id, varun.id, MemberRole.OWNER),
@@ -214,11 +187,9 @@ async def seed() -> None:
             (p4.id, varun.id, MemberRole.EDITOR),
             (p4.id, david.id, MemberRole.EDITOR),
             (p4.id, emma.id, MemberRole.VIEWER),
-        ]
-        for pid, uid, role in memberships:
+        ]:
             db.add(ProjectMember(project_id=pid, user_id=uid, role=role))
 
-        # Files for E-Commerce Platform
         f_main = ProjectFile(
             project_id=p1.id,
             path="src/main.py",
@@ -284,7 +255,6 @@ async def seed() -> None:
         )
         db.add_all([f_main, f_app, f_routes, f_models, f_test, f_req, f_readme])
 
-        # Starter files for p2, p3, p4
         for proj, path, lang, code in [
             (p2, "src/index.js", "javascript", "const students = [{ id: 1, name: 'Aarav', gpa: 3.9 }];\nconsole.log(students);\n"),
             (p3, "src/App.tsx", "typescript", "export function Portfolio() { return 'Varun Kumar — Systems Engineer'; }\n"),
@@ -303,7 +273,6 @@ async def seed() -> None:
             )
         await db.flush()
 
-        # Revision events for E-Commerce Platform (Rev 23, 24, 25)
         db.add_all([
             SourceRevisionEvent(
                 project_id=p1.id,
@@ -347,7 +316,6 @@ async def seed() -> None:
             ),
         ])
 
-        # Active/Paused Debug Session DS-024 on Rev 24 (demonstrating Rev 24 vs Rev 25 awareness)
         db.add(
             DebugSession(
                 session_code="DS-024",
@@ -378,7 +346,6 @@ async def seed() -> None:
             )
         )
 
-        # Pending Invitations matching Collaboration Workspace screenshot
         db.add_all([
             Invitation(
                 project_id=p1.id,

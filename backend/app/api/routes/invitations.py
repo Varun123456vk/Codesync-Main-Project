@@ -220,7 +220,7 @@ async def get_workspace_team(
                     }
                 )
             # Highest role wins for workspace-level summary
-            prio = {"owner": 3, "editor": 2, "viewer": 1}
+            prio = {"owner": 4, "admin": 3, "editor": 2, "viewer": 1}
             if prio.get(pm.role.value, 0) > prio.get(entry["role"], 0):
                 entry["role"] = pm.role.value
 

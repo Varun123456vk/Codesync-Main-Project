@@ -12,41 +12,111 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { authService } from '../services/authService';
+import { isSupabaseConfigured } from '../lib/supabase';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
+import { Modal, PrimaryButton, SecondaryButton } from '../components/common/TerraUI';
 
 export const LoginPage: React.FC = () => {
-  const { login } = useAuth();
+  const { signIn, signInWithGoogle } = useAuth();
   const navigate = useNavigate();
 
-  const [email, setEmail] = useState('varun@example.com');
-  const [password, setPassword] = useState('CodeSync123!');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [keepActive, setKeepActive] = useState(true);
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  // Forgot Password modal state
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setInfoMsg(null);
     if (!email.trim() || !password) {
-      setError('Please enter your email or username and password.');
+      setError('Please enter your email address and password.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setError('Please enter a valid email address.');
       return;
     }
     setLoading(true);
     try {
-      await login(email.trim(), password, keepActive);
+      await signIn(email.trim(), password);
       navigate('/dashboard');
     } catch (err: any) {
-      const detail = err?.response?.data?.detail;
-      setError(
-        typeof detail === 'string'
-          ? detail
-          : 'Invalid credentials. Verify your email and password.'
-      );
+      const msg = err?.message || '';
+      if (msg.toLowerCase().includes('email not confirmed')) {
+        setError(
+          'Your email address is not confirmed yet. Please open the confirmation link sent to your inbox.'
+        );
+      } else if (msg.toLowerCase().includes('invalid login credentials')) {
+        setError('Invalid email or password. Please verify your credentials.');
+      } else {
+        setError(msg || 'Unable to sign in. Please try again.');
+      }
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setError(null);
+    setInfoMsg(null);
+    if (!isSupabaseConfigured) {
+      setError(
+        'Google OAuth is unavailable until VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY are configured.'
+      );
+      return;
+    }
+    setGoogleLoading(true);
+    try {
+      await signInWithGoogle();
+    } catch (err: any) {
+      setError(
+        err?.message ||
+          'Google OAuth sign-in is not enabled in this Supabase project.'
+      );
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleSendReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetFeedback(null);
+    const target = resetEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) {
+      setResetFeedback({
+        type: 'error',
+        text: 'Please enter a valid registered email address.',
+      });
+      return;
+    }
+    setResetBusy(true);
+    try {
+      await authService.resetPassword(target);
+      setResetFeedback({
+        type: 'success',
+        text: `Password recovery link sent to ${target}. Open the email link to set a new password.`,
+      });
+    } catch (err: any) {
+      setResetFeedback({
+        type: 'error',
+        text: err?.message || 'Unable to send password recovery email.',
+      });
+    } finally {
+      setResetBusy(false);
     }
   };
 
@@ -79,7 +149,6 @@ export const LoginPage: React.FC = () => {
               </p>
             </div>
 
-            {/* 3 Feature Cards with subtle topology connector */}
             <div className="relative space-y-3.5">
               <div className="hidden sm:block absolute left-7 top-6 bottom-6 w-px border-l border-dashed border-[#D8CFC1]" />
 
@@ -141,6 +210,15 @@ export const LoginPage: React.FC = () => {
                 Sign in to continue to your collaborative workspace.
               </p>
 
+              {!isSupabaseConfigured && (
+                <div className="mt-4 p-3 rounded-[10px] bg-[#FCF4E1] border border-[#EAD7A7] text-[12px] text-[#8E6826]">
+                  Supabase environment variables are not set yet. Configure{' '}
+                  <code className="font-mono-code">VITE_SUPABASE_URL</code> and{' '}
+                  <code className="font-mono-code">VITE_SUPABASE_PUBLISHABLE_KEY</code>{' '}
+                  in <code className="font-mono-code">frontend/.env</code>.
+                </div>
+              )}
+
               {error && (
                 <div className="mt-4 p-3 rounded-[10px] bg-[#FDECEB] border border-[#F4C7C3] text-[12.5px] text-[#B33A34]">
                   {error}
@@ -148,7 +226,7 @@ export const LoginPage: React.FC = () => {
               )}
 
               {infoMsg && (
-                <div className="mt-4 p-3 rounded-[10px] bg-[#FCF4E1] border border-[#EAD7A7] text-[12.5px] text-[#8E6826]">
+                <div className="mt-4 p-3 rounded-[10px] bg-[#E5F3E9] border border-[#CBEAD2] text-[12.5px] text-[#2F6340]">
                   {infoMsg}
                 </div>
               )}
@@ -164,7 +242,7 @@ export const LoginPage: React.FC = () => {
                       className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8E9087]"
                     />
                     <input
-                      type="text"
+                      type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="you@example.com"
@@ -180,11 +258,11 @@ export const LoginPage: React.FC = () => {
                     </label>
                     <button
                       type="button"
-                      onClick={() =>
-                        setInfoMsg(
-                          'Password recovery email is disabled in local development. Seeded demo accounts use password: CodeSync123!'
-                        )
-                      }
+                      onClick={() => {
+                        setResetEmail(email);
+                        setResetFeedback(null);
+                        setForgotOpen(true);
+                      }}
                       className="text-[11.5px] text-[#6F7169] hover:text-[#4A7C59] cursor-pointer"
                     >
                       Forgot password?
@@ -231,7 +309,7 @@ export const LoginPage: React.FC = () => {
                     <span>Keep workspace session active</span>
                   </label>
                   <span className="font-mono-code text-[11px] text-[#8E9087]">
-                    JWT Auth
+                    Supabase Auth
                   </span>
                 </div>
 
@@ -255,12 +333,14 @@ export const LoginPage: React.FC = () => {
 
               <button
                 type="button"
-                disabled
-                title="Google OAuth is not configured in local environment"
-                className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] text-[#6F7169] text-[13px] font-medium flex items-center justify-center gap-2.5 opacity-70 cursor-not-allowed"
+                onClick={handleGoogleLogin}
+                disabled={googleLoading}
+                className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
               >
                 <span className="font-bold text-[#4285F4]">G</span>
-                <span>Continue with Google (OAuth Unconfigured)</span>
+                <span>
+                  {googleLoading ? 'Redirecting to Google...' : 'Continue with Google'}
+                </span>
               </button>
 
               <p className="mt-5 text-center text-[12.5px] text-[#6F7169]">
@@ -286,7 +366,7 @@ export const LoginPage: React.FC = () => {
         <div className="flex items-center gap-3 flex-wrap">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-[#4A7C59]" />
-            Environment: Local Workspace
+            Auth: Supabase JWKS
           </span>
           <span>•</span>
           <span>Protocol: WebSockets (Yjs CRDT)</span>
@@ -299,6 +379,50 @@ export const LoginPage: React.FC = () => {
           <span>Status</span>
         </div>
       </footer>
+
+      {/* Forgot Password Modal */}
+      <Modal
+        open={forgotOpen}
+        onClose={() => setForgotOpen(false)}
+        title="Reset your password"
+        subtitle="Enter your registered email address to receive a Supabase password recovery link."
+        maxWidthClass="max-w-[440px]"
+      >
+        <form onSubmit={handleSendReset} className="p-6 space-y-4">
+          {resetFeedback && (
+            <div
+              className={`p-3 rounded-[10px] text-[12.5px] border ${
+                resetFeedback.type === 'success'
+                  ? 'bg-[#E5F3E9] border-[#CBEAD2] text-[#2F6340]'
+                  : 'bg-[#FDECEB] border-[#F4C7C3] text-[#B33A34]'
+              }`}
+            >
+              {resetFeedback.text}
+            </div>
+          )}
+          <div>
+            <label className="block text-[12.5px] font-medium mb-1.5">
+              Registered Email Address
+            </label>
+            <input
+              type="email"
+              required
+              value={resetEmail}
+              onChange={(e) => setResetEmail(e.target.value)}
+              placeholder="you@example.com"
+              className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13.5px] focus:outline-none focus:border-[#4A7C59]"
+            />
+          </div>
+          <div className="flex justify-end gap-2.5 pt-2">
+            <SecondaryButton type="button" onClick={() => setForgotOpen(false)}>
+              Close
+            </SecondaryButton>
+            <PrimaryButton type="submit" disabled={resetBusy}>
+              {resetBusy ? 'Sending...' : 'Send Reset Link'}
+            </PrimaryButton>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };
