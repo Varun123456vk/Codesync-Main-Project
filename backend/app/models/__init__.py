@@ -8,6 +8,7 @@ from app.models.debug_session import DebugSession, DebugStatus
 from app.models.invitation import Invitation
 from app.models.revision import SourceRevisionEvent, YjsDocumentState
 from app.execution.run_models import ProjectRun, RunStatus
+from app.models.github import GitHubConnection, GitHubRepository
 
 __all__ = [
     "User",
@@ -25,4 +26,6 @@ __all__ = [
     "YjsDocumentState",
     "ProjectRun",
     "RunStatus",
+    "GitHubConnection",
+    "GitHubRepository",
 ]

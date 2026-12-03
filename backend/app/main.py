@@ -16,6 +16,7 @@ from app.api.routes.files import router as files_router
 from app.api.routes.invitations import router as invitations_router
 from app.api.routes.debug import router as debug_router
 from app.api.routes.runs import router as runs_router, ws_router as runs_ws_router
+from app.api.routes.github import router as github_router
 from app.api.routes.ws import router as ws_router
 
 logging.basicConfig(level=logging.INFO)
@@ -57,6 +58,7 @@ app.include_router(files_router, prefix="/api")
 app.include_router(invitations_router, prefix="/api")
 app.include_router(debug_router, prefix="/api")
 app.include_router(runs_router, prefix="/api")
+app.include_router(github_router, prefix="/api")
 app.include_router(runs_ws_router)
 app.include_router(ws_router)
 

@@ -15,10 +15,12 @@ import { useAuth } from '../context/AuthContext';
 import { authService } from '../services/authService';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
+import { GitHubIcon } from '../components/common/GitHubIcon';
+import { GitHubConnectModal } from '../components/github/GitHubConnectModal';
 import { Modal, PrimaryButton, SecondaryButton } from '../components/common/TerraUI';
 
 export const LoginPage: React.FC = () => {
-  const { signIn, signInWithGoogle } = useAuth();
+  const { signIn, signInWithGoogle, signInWithGitHub } = useAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
@@ -27,6 +29,8 @@ export const LoginPage: React.FC = () => {
   const [keepActive, setKeepActive] = useState(true);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [githubLoading, setGithubLoading] = useState(false);
+  const [githubModalOpen, setGithubModalOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
@@ -89,6 +93,32 @@ export const LoginPage: React.FC = () => {
           'Google OAuth sign-in is not enabled in this Supabase project.'
       );
       setGoogleLoading(false);
+    }
+  };
+
+  const handleOpenGitHubModal = () => {
+    setError(null);
+    setInfoMsg(null);
+    if (!isSupabaseConfigured) {
+      setError(
+        'GitHub OAuth is unavailable until VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY are configured.'
+      );
+      return;
+    }
+    setGithubModalOpen(true);
+  };
+
+  const handleGitHubLogin = async (includePrivateRepos: boolean) => {
+    setGithubLoading(true);
+    try {
+      await signInWithGitHub(includePrivateRepos);
+    } catch (err: any) {
+      setError(
+        err?.message ||
+          'GitHub OAuth sign-in is not enabled in this Supabase project.'
+      );
+      setGithubLoading(false);
+      setGithubModalOpen(false);
     }
   };
 
@@ -331,17 +361,33 @@ export const LoginPage: React.FC = () => {
                 <div className="flex-1 h-px bg-[#EDE6DA]" />
               </div>
 
-              <button
-                type="button"
-                onClick={handleGoogleLogin}
-                disabled={googleLoading}
-                className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
-              >
-                <span className="font-bold text-[#4285F4]">G</span>
-                <span>
-                  {googleLoading ? 'Redirecting to Google...' : 'Continue with Google'}
-                </span>
-              </button>
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={handleOpenGitHubModal}
+                  disabled={githubLoading}
+                  className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  <GitHubIcon size={16} />
+                  <span>
+                    {githubLoading
+                      ? 'Redirecting to GitHub...'
+                      : 'Continue with GitHub'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleGoogleLogin}
+                  disabled={googleLoading}
+                  className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  <span className="font-bold text-[#4285F4]">G</span>
+                  <span>
+                    {googleLoading ? 'Redirecting to Google...' : 'Continue with Google'}
+                  </span>
+                </button>
+              </div>
 
               <p className="mt-5 text-center text-[12.5px] text-[#6F7169]">
                 Don&apos;t have an organization workspace?{' '}
@@ -423,6 +469,14 @@ export const LoginPage: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      <GitHubConnectModal
+        open={githubModalOpen}
+        onClose={() => setGithubModalOpen(false)}
+        onConfirm={handleGitHubLogin}
+        busy={githubLoading}
+        title="Continue with GitHub"
+      />
     </div>
   );
 };

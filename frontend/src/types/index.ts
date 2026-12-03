@@ -26,11 +26,16 @@ export interface Project {
   description?: string | null;
   icon: string;
   owner_id: string;
+  owner_supabase_user_id?: string | null;
   visibility: 'private' | 'shared';
   programming_language: string;
   template: string;
   status: 'active' | 'archived';
   current_revision: number;
+  source_type?: 'manual' | 'github';
+  github_repository_id?: number | null;
+  github_full_name?: string | null;
+  imported_commit_sha?: string | null;
   user_role?: MemberRole;
   collaborators: CollaboratorBrief[];
   file_count: number;
@@ -189,4 +194,55 @@ export interface ProjectRun {
   started_at: string;
   completed_at?: string | null;
   duration_ms?: number | null;
+}
+
+export interface GitHubConnectionStatus {
+  connected: boolean;
+  github_user_id?: number | null;
+  github_login?: string | null;
+  github_name?: string | null;
+  github_avatar_url?: string | null;
+  granted_scopes: string[];
+  private_repo_access: boolean;
+  last_synced_at?: string | null;
+  repository_count: number;
+}
+
+export interface GitHubRepository {
+  id: string;
+  github_repository_id: number;
+  github_owner: string;
+  github_owner_avatar_url?: string | null;
+  repository_name: string;
+  full_name: string;
+  description?: string | null;
+  html_url: string;
+  clone_url: string;
+  default_branch: string;
+  language?: string | null;
+  visibility: string;
+  is_private: boolean;
+  is_fork: boolean;
+  relationship_type: 'owner' | 'collaborator' | 'organization_member' | string;
+  stargazers_count: number;
+  forks_count: number;
+  pushed_at?: string | null;
+  updated_at?: string | null;
+  last_synced_at: string;
+  already_imported: boolean;
+  imported_project_id?: string | null;
+}
+
+export interface GitHubSyncResponse {
+  connection: GitHubConnectionStatus;
+  repositories: GitHubRepository[];
+  total_count: number;
+  public_count: number;
+  private_count: number;
+}
+
+export interface GitHubImportResponse {
+  project: Project;
+  imported_files_count: number;
+  skipped_files_count: number;
 }

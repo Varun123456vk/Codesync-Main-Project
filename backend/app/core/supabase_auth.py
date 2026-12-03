@@ -240,8 +240,9 @@ async def provision_or_sync_user(
     db: AsyncSession,
 ) -> User:
     """
-    Look up the application profile by verified `supabase_user_id` (or match seeded email),
-    creating or syncing profile attributes without ever storing password hashes.
+    Look up the application profile strictly by verified `supabase_user_id`,
+    creating or syncing profile attributes without ever storing password hashes
+    and without automatically merging distinct Supabase accounts by email.
     """
     res = await db.execute(
         select(User).where(User.supabase_user_id == identity.supabase_user_id)
@@ -251,9 +252,15 @@ async def provision_or_sync_user(
 
     if not user and identity.email:
         email_res = await db.execute(select(User).where(User.email == identity.email))
-        user = email_res.scalar_one_or_none()
-        if user:
-            user.supabase_user_id = identity.supabase_user_id
+        existing_email_user = email_res.scalar_one_or_none()
+        if existing_email_user:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "An account with this email already exists under another authentication "
+                    "identity. Please sign in with your original provider or link your account explicitly."
+                ),
+            )
 
     if user:
         if identity.full_name and user.full_name != identity.full_name:

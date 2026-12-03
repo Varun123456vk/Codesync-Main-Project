@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { CheckCircle2, AlertTriangle } from 'lucide-react';
 import { authService } from '../services/authService';
+import { githubApi } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
 
@@ -9,8 +10,24 @@ export const AuthCallbackPage: React.FC = () => {
   const navigate = useNavigate();
   const { refreshUser } = useAuth();
   const [error, setError] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string>(
+    'Restoring your verified Supabase session and syncing your CodeSync workspace.'
+  );
 
   useEffect(() => {
+    const completeSession = async (session: Awaited<ReturnType<typeof authService.getCurrentSession>>) => {
+      await refreshUser();
+      if (session?.provider_token) {
+        setStatusNote('Verifying your GitHub account and fetching repositories...');
+        try {
+          await githubApi.sync(session.provider_token);
+        } catch {
+          // Dashboard displays sync status or reconnect prompt if GitHub sync failed
+        }
+      }
+      navigate('/dashboard', { replace: true });
+    };
+
     const finalizeAuth = async () => {
       const params = new URLSearchParams(window.location.search);
       const hashParams = new URLSearchParams(
@@ -25,17 +42,14 @@ export const AuthCallbackPage: React.FC = () => {
 
       const session = await authService.getCurrentSession();
       if (session) {
-        await refreshUser();
-        navigate('/dashboard', { replace: true });
+        await completeSession(session);
         return;
       }
 
-      // Give Supabase a brief moment to parse hash/PKCE callback
       setTimeout(async () => {
         const retrySession = await authService.getCurrentSession();
         if (retrySession) {
-          await refreshUser();
-          navigate('/dashboard', { replace: true });
+          await completeSession(retrySession);
         } else {
           setError('Email confirmed or callback received. Please sign in to continue.');
         }
@@ -76,10 +90,7 @@ export const AuthCallbackPage: React.FC = () => {
             <h1 className="font-serif-editorial text-[24px] font-semibold">
               Completing Sign In...
             </h1>
-            <p className="text-[13px] text-[#6F7169]">
-              Restoring your verified Supabase session and syncing your CodeSync
-              workspace.
-            </p>
+            <p className="text-[13px] text-[#6F7169]">{statusNote}</p>
           </>
         )}
       </div>

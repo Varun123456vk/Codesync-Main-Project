@@ -3,7 +3,7 @@ Project database model.
 """
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Text, Integer, DateTime, ForeignKey
+from sqlalchemy import BigInteger, Column, String, Text, Integer, DateTime, ForeignKey
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -23,6 +23,10 @@ class Project(Base):
     template = Column(String(60), nullable=False, default="Blank Project")
     status = Column(String(20), nullable=False, default="active")
     current_revision = Column(Integer, nullable=False, default=1)
+    source_type = Column(String(20), nullable=False, default="manual", server_default="manual")
+    github_repository_id = Column(BigInteger, nullable=True, index=True)
+    github_full_name = Column(String(320), nullable=True)
+    imported_commit_sha = Column(String(64), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(
         DateTime(timezone=True),

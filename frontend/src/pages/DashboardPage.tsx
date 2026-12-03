@@ -25,14 +25,23 @@ import {
   Bug,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { projectsApi, teamApi } from '../services/api';
-import type { Project } from '../types';
+import { githubApi, projectsApi, teamApi } from '../services/api';
+import { isSupabaseConfigured } from '../lib/supabase';
+import type {
+  GitHubConnectionStatus,
+  GitHubRepository,
+  Project,
+} from '../types';
 import { WorkspaceShell } from '../components/layout/WorkspaceShell';
+import { GitHubIcon } from '../components/common/GitHubIcon';
+import { GitHubConnectModal } from '../components/github/GitHubConnectModal';
+import { GitHubRepositoriesSection } from '../components/github/GitHubRepositoriesSection';
 import {
   Avatar,
   AvatarGroup,
   PrimaryButton,
   SearchInput,
+  SecondaryButton,
   StatisticsCard,
   StatusBadge,
 } from '../components/common/TerraUI';
@@ -74,7 +83,12 @@ function formatRelativeTime(iso: string): string {
 export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
   openCreateByDefault = false,
 }) => {
-  const { user } = useAuth();
+  const {
+    user,
+    githubProviderToken,
+    clearGitHubProviderToken,
+    signInWithGitHub,
+  } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -83,6 +97,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
   const [collaboratorCount, setCollaboratorCount] = useState<number>(0);
   const [onlineCount, setOnlineCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [navFilter, setNavFilter] = useState<'all' | 'mine' | 'shared' | 'recent'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'archived' | 'private' | 'shared'>('all');
@@ -90,6 +105,24 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [createOpen, setCreateOpen] = useState<boolean>(openCreateByDefault);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+
+  // GitHub integration state
+  const [ghConnection, setGhConnection] = useState<GitHubConnectionStatus>({
+    connected: false,
+    granted_scopes: [],
+    private_repo_access: false,
+    repository_count: 0,
+  });
+  const [ghRepos, setGhRepos] = useState<GitHubRepository[]>([]);
+  const [ghLoading, setGhLoading] = useState<boolean>(true);
+  const [ghSyncing, setGhSyncing] = useState<boolean>(false);
+  const [ghConnecting, setGhConnecting] = useState<boolean>(false);
+  const [ghModalOpen, setGhModalOpen] = useState<boolean>(false);
+  const [importingRepoId, setImportingRepoId] = useState<string | null>(null);
+  const [ghFeedback, setGhFeedback] = useState<{
+    type: 'success' | 'error' | 'info' | 'warning';
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     const f = searchParams.get('filter');
@@ -104,8 +137,25 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
     }
   }, [location.pathname]);
 
+  const loadGitHubData = async () => {
+    setGhLoading(true);
+    try {
+      const [statusData, repoList] = await Promise.all([
+        githubApi.status(),
+        githubApi.repositories(),
+      ]);
+      setGhConnection(statusData);
+      setGhRepos(repoList);
+    } catch {
+      // ignore if endpoint unavailable yet
+    } finally {
+      setGhLoading(false);
+    }
+  };
+
   const loadData = async () => {
     setLoading(true);
+    setProjectsError(null);
     try {
       const [projs, teamData] = await Promise.all([
         projectsApi.list(),
@@ -116,8 +166,11 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
       setOnlineCount(
         teamData.members.filter((m) => m.status === 'Online').length
       );
-    } catch {
-      // handled gracefully with empty state
+    } catch (err: any) {
+      setProjectsError(
+        err?.response?.data?.detail ||
+          'Unable to load workspace projects right now.'
+      );
     } finally {
       setLoading(false);
     }
@@ -125,14 +178,61 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
 
   useEffect(() => {
     loadData();
-  }, []);
+    loadGitHubData();
+  }, [user?.id]);
+
+  // Reload synchronized repositories when a fresh in-memory GitHub token arrives
+  useEffect(() => {
+    if (!githubProviderToken) return;
+    let cancelled = false;
+    const syncFresh = async () => {
+      setGhSyncing(true);
+      try {
+        const res = await githubApi.sync(githubProviderToken);
+        if (!cancelled) {
+          setGhConnection(res.connection);
+          setGhRepos(res.repositories);
+          setGhFeedback({
+            type: 'success',
+            text: `Synchronized ${res.total_count} repositories from @${res.connection.github_login}.`,
+          });
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          const detail = err?.response?.data?.detail || 'GitHub repository synchronization failed.';
+          setGhFeedback({
+            type: err?.response?.status === 429 ? 'warning' : 'error',
+            text: String(detail),
+          });
+        }
+      } finally {
+        if (!cancelled) {
+          setGhSyncing(false);
+        }
+      }
+    };
+    syncFresh();
+    return () => {
+      cancelled = true;
+    };
+  }, [githubProviderToken]);
+
+  const isOwnedProject = (p: Project) =>
+    p.owner_id === user?.id ||
+    Boolean(
+      p.owner_supabase_user_id &&
+        user?.supabase_user_id &&
+        p.owner_supabase_user_id === user.supabase_user_id
+    );
 
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return projects
       .filter((p) => {
-        if (navFilter === 'mine' && p.owner_id !== user?.id) return false;
-        if (navFilter === 'shared' && p.visibility !== 'shared') return false;
+        if (navFilter === 'mine' && !isOwnedProject(p)) return false;
+        if (navFilter === 'shared' && isOwnedProject(p) && p.visibility !== 'shared') {
+          return false;
+        }
         if (statusFilter === 'active' && p.status !== 'active') return false;
         if (statusFilter === 'archived' && p.status !== 'archived') return false;
         if (statusFilter === 'private' && p.visibility !== 'private') return false;
@@ -141,7 +241,8 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
         return (
           p.name.toLowerCase().includes(q) ||
           (p.description || '').toLowerCase().includes(q) ||
-          p.programming_language.toLowerCase().includes(q)
+          p.programming_language.toLowerCase().includes(q) ||
+          (p.github_full_name || '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) =>
@@ -149,11 +250,141 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
           ? a.name.localeCompare(b.name)
           : new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
       );
-  }, [projects, navFilter, statusFilter, searchQuery, sortBy, user?.id]);
+  }, [projects, navFilter, statusFilter, searchQuery, sortBy, user?.id, user?.supabase_user_id]);
 
-  const firstName = (user?.name || user?.username || 'Varun').split(/\s+/)[0];
+  const firstName = (user?.name || user?.username || 'Developer').split(/\s+/)[0];
   const activeProjectsCount = projects.filter((p) => p.status === 'active').length;
-  const sharedProjectsCount = projects.filter((p) => p.visibility === 'shared').length;
+  const sharedProjectsCount = projects.filter(
+    (p) => p.visibility === 'shared' || !isOwnedProject(p)
+  ).length;
+
+  const importedProjectsByGithubId = useMemo(() => {
+    const map = new Map<number, Project>();
+    projects.forEach((p) => {
+      if (p.github_repository_id != null && isOwnedProject(p)) {
+        map.set(p.github_repository_id, p);
+      }
+    });
+    return map;
+  }, [projects, user?.id, user?.supabase_user_id]);
+
+  const handleOpenGitHubConnect = () => {
+    if (!isSupabaseConfigured) {
+      setGhFeedback({
+        type: 'error',
+        text: 'GitHub OAuth requires VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in frontend/.env.',
+      });
+      return;
+    }
+    setGhModalOpen(true);
+  };
+
+  const handleConfirmGitHubConnect = async (includePrivateRepos: boolean) => {
+    setGhConnecting(true);
+    setGhFeedback({ type: 'info', text: 'Redirecting to GitHub for authorization...' });
+    try {
+      await signInWithGitHub(includePrivateRepos);
+    } catch (err: any) {
+      setGhFeedback({
+        type: 'error',
+        text: err?.message || 'Unable to start GitHub OAuth sign-in.',
+      });
+      setGhConnecting(false);
+      setGhModalOpen(false);
+    }
+  };
+
+  const handleRefreshGitHub = async () => {
+    if (!githubProviderToken) {
+      setGhModalOpen(true);
+      return;
+    }
+    setGhSyncing(true);
+    setGhFeedback(null);
+    try {
+      const res = await githubApi.refresh(githubProviderToken);
+      setGhConnection(res.connection);
+      setGhRepos(res.repositories);
+      setGhFeedback({
+        type: 'success',
+        text: `Refreshed ${res.total_count} GitHub repositories (${res.public_count} public, ${res.private_count} private).`,
+      });
+    } catch (err: any) {
+      const detail = err?.response?.data?.detail || 'Failed to refresh GitHub repositories.';
+      setGhFeedback({
+        type: err?.response?.status === 429 ? 'warning' : 'error',
+        text: String(detail),
+      });
+    } finally {
+      setGhSyncing(false);
+    }
+  };
+
+  const handleDisconnectGitHub = async () => {
+    setGhFeedback(null);
+    try {
+      const statusRes = await githubApi.disconnect();
+      clearGitHubProviderToken();
+      setGhConnection(statusRes);
+      setGhRepos([]);
+      setGhFeedback({
+        type: 'info',
+        text: 'GitHub account disconnected. All existing CodeSync projects and imported files remain preserved.',
+      });
+    } catch (err: any) {
+      setGhFeedback({
+        type: 'error',
+        text: err?.response?.data?.detail || 'Could not disconnect GitHub account.',
+      });
+    }
+  };
+
+  const handleImportGitHubRepo = async (repo: GitHubRepository) => {
+    setImportingRepoId(repo.id);
+    setGhFeedback({
+      type: 'info',
+      text: `Importing ${repo.full_name} (${repo.default_branch}) into CodeSync...`,
+    });
+    try {
+      const result = await githubApi.importRepository(repo.id, githubProviderToken);
+      setProjects((prev) => [result.project, ...prev]);
+      setGhRepos((prev) =>
+        prev.map((item) =>
+          item.id === repo.id
+            ? {
+                ...item,
+                already_imported: true,
+                imported_project_id: result.project.id,
+              }
+            : item
+        )
+      );
+      setGhFeedback({
+        type: 'success',
+        text: `Imported ${result.imported_files_count} files from ${repo.full_name}. Opening IDE...`,
+      });
+      navigate(`/projects/${result.project.id}/ide`);
+    } catch (err: any) {
+      const detail = err?.response?.data?.detail;
+      if (err?.response?.status === 409 && detail?.existing_project_id) {
+        setGhFeedback({
+          type: 'warning',
+          text: `Repository ${repo.full_name} is already imported as "${detail.project_name}".`,
+        });
+        await loadData();
+      } else {
+        setGhFeedback({
+          type: 'error',
+          text:
+            typeof detail === 'string'
+              ? detail
+              : detail?.message || 'Failed to import GitHub repository.',
+        });
+      }
+    } finally {
+      setImportingRepoId(null);
+    }
+  };
 
   const recentActivity = useMemo(() => {
     return projects.slice(0, 5).map((p) => ({
@@ -219,8 +450,8 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
         </div>
       </section>
 
-      {/* 4 Statistics Cards */}
-      <section className="mt-5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* Statistics Cards */}
+      <section className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         <StatisticsCard
           label="TOTAL PROJECTS"
           value={String(projects.length).padStart(2, '0')}
@@ -232,8 +463,8 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
           label="ACTIVE PROJECTS"
           value={String(activeProjectsCount).padStart(2, '0')}
           sublabel={
-            <StatusBadge tone="green" dot>
-              Live sync
+            <StatusBadge tone={activeProjectsCount > 0 ? 'green' : 'neutral'} dot>
+              {activeProjectsCount > 0 ? 'Live sync' : 'No active'}
             </StatusBadge>
           }
           icon={<Radio size={17} />}
@@ -261,17 +492,29 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
           sublabel={`Online now: ${onlineCount}`}
           icon={<Users size={17} />}
           footer={
-            <AvatarGroup
-              items={
-                projects[0]?.collaborators?.length
-                  ? projects[0].collaborators
-                  : [{ name: firstName }]
-              }
-              max={4}
-            />
+            collaboratorCount > 0 && projects[0]?.collaborators?.length ? (
+              <AvatarGroup items={projects[0].collaborators} max={4} />
+            ) : undefined
           }
         />
+        <StatisticsCard
+          label="GITHUB REPOSITORIES"
+          value={String(ghRepos.length).padStart(2, '0')}
+          sublabel={
+            ghConnection.connected
+              ? `@${ghConnection.github_login}`
+              : 'Not connected'
+          }
+          icon={<GitHubIcon size={17} />}
+          progressPercent={ghConnection.connected && ghRepos.length ? 100 : 0}
+        />
       </section>
+
+      {projectsError && (
+        <div className="mt-4 p-3.5 rounded-[12px] bg-[#FDECEB] border border-[#F4C7C3] text-[13px] text-[#B33A34]">
+          {projectsError}
+        </div>
+      )}
 
       {/* Main Grid + Right Sidebar */}
       <div className="mt-6 grid grid-cols-1 xl:grid-cols-[1fr_320px] gap-6 items-start">
@@ -347,6 +590,44 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                   className="h-44 rounded-[14px] bg-white border border-[#E6DED1] p-5 animate-pulse"
                 />
               ))}
+            </div>
+          ) : projects.length === 0 ? (
+            <div className="rounded-[16px] bg-white border border-[#E6DED1] p-10 text-center shadow-(--shadow-card)">
+              <div className="mx-auto w-14 h-14 rounded-2xl bg-[#E8F3EB] text-[#4A7C59] flex items-center justify-center mb-4">
+                <FolderCode size={26} />
+              </div>
+              <h2 className="font-serif-editorial text-[24px] font-semibold text-[#242821]">
+                No projects yet
+              </h2>
+              <p className="mt-2 text-[13.5px] text-[#6F7169] max-w-[480px] mx-auto leading-relaxed">
+                Your workspace is ready. Create your first project or connect
+                your GitHub account to explore your repositories.
+              </p>
+              <div className="mt-5 flex items-center justify-center gap-3 flex-wrap">
+                <PrimaryButton
+                  type="button"
+                  onClick={() => setCreateOpen(true)}
+                >
+                  <Plus size={15} /> Create New Project
+                </PrimaryButton>
+                <SecondaryButton
+                  type="button"
+                  onClick={() => {
+                    if (ghConnection.connected) {
+                      document
+                        .getElementById('github-repositories-section')
+                        ?.scrollIntoView({ behavior: 'smooth' });
+                    } else {
+                      handleOpenGitHubConnect();
+                    }
+                  }}
+                >
+                  <GitHubIcon size={15} />{' '}
+                  {ghConnection.connected
+                    ? 'Explore GitHub Repositories'
+                    : 'Connect GitHub'}
+                </SecondaryButton>
+              </div>
             </div>
           ) : filteredProjects.length === 0 ? (
             <div className="rounded-[14px] bg-white border border-[#E6DED1] p-10 text-center">
@@ -450,7 +731,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                                 ? 'Archive Project'
                                 : 'Restore Active'}
                             </button>
-                            {project.owner_id === user?.id && (
+                            {isOwnedProject(project) && (
                               <button
                                 type="button"
                                 onClick={() => handleDeleteProject(project)}
@@ -495,6 +776,13 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                       >
                         {project.status.toUpperCase()}
                       </StatusBadge>
+                      {project.source_type === 'github' && (
+                        <StatusBadge tone="neutral">
+                          <span className="inline-flex items-center gap-1">
+                            <GitHubIcon size={10} /> GitHub
+                          </span>
+                        </StatusBadge>
+                      )}
                     </div>
                     <AvatarGroup items={project.collaborators} max={3} />
                   </div>
@@ -502,6 +790,23 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
               ))}
             </div>
           )}
+
+          <GitHubRepositoriesSection
+            connection={ghConnection}
+            repositories={ghRepos}
+            loading={ghLoading}
+            syncing={ghSyncing}
+            connecting={ghConnecting}
+            hasLiveProviderToken={Boolean(githubProviderToken)}
+            feedback={ghFeedback}
+            onConnect={handleOpenGitHubConnect}
+            onRefresh={handleRefreshGitHub}
+            onDisconnect={handleDisconnectGitHub}
+            onImport={handleImportGitHubRepo}
+            onOpenProject={(projectId) => navigate(`/projects/${projectId}/ide`)}
+            importingRepoId={importingRepoId}
+            importedProjectsByGithubId={importedProjectsByGithubId}
+          />
 
           {/* Pro-tip Banner */}
           <div className="rounded-[14px] bg-[#F5F1EA] border border-[#E6DED1] p-4 flex items-start gap-3">
@@ -608,6 +913,13 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
           setProjects((prev) => [proj, ...prev]);
           navigate(`/projects/${proj.id}/ide`);
         }}
+      />
+
+      <GitHubConnectModal
+        open={ghModalOpen}
+        onClose={() => setGhModalOpen(false)}
+        onConfirm={handleConfirmGitHubConnect}
+        busy={ghConnecting}
       />
     </WorkspaceShell>
   );

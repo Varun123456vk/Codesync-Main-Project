@@ -42,8 +42,8 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const displayName = user?.name || user?.username || 'Varun Kumar';
-  const displayEmail = user?.email || 'varun@example.com';
+  const displayName = user?.name || user?.username || 'Developer';
+  const displayEmail = user?.email || '';
 
   const handleNavClick = (
     key: 'dashboard' | 'mine' | 'shared' | 'recent' | 'team' | 'settings'

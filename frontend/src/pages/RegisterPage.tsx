@@ -16,6 +16,8 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
+import { GitHubIcon } from '../components/common/GitHubIcon';
+import { GitHubConnectModal } from '../components/github/GitHubConnectModal';
 
 function getPasswordStrength(pw: string): { score: number; label: string } {
   if (!pw) return { score: 0, label: 'Requirement check' };
@@ -29,7 +31,7 @@ function getPasswordStrength(pw: string): { score: number; label: string } {
 }
 
 export const RegisterPage: React.FC = () => {
-  const { signUp, signInWithGoogle } = useAuth();
+  const { signUp, signInWithGoogle, signInWithGitHub } = useAuth();
   const navigate = useNavigate();
 
   const [fullName, setFullName] = useState('');
@@ -40,6 +42,8 @@ export const RegisterPage: React.FC = () => {
   const [showConfirm, setShowConfirm] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [githubLoading, setGithubLoading] = useState(false);
+  const [githubModalOpen, setGithubModalOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmationMsg, setConfirmationMsg] = useState<string | null>(null);
 
@@ -108,6 +112,31 @@ export const RegisterPage: React.FC = () => {
         err?.message ||
           'Google OAuth sign-in is not enabled in this Supabase project.'
       );
+    }
+  };
+
+  const handleOpenGitHubModal = () => {
+    setError(null);
+    if (!isSupabaseConfigured) {
+      setError(
+        'GitHub OAuth is unavailable until VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY are configured.'
+      );
+      return;
+    }
+    setGithubModalOpen(true);
+  };
+
+  const handleGitHubSignUp = async (includePrivateRepos: boolean) => {
+    setGithubLoading(true);
+    try {
+      await signInWithGitHub(includePrivateRepos);
+    } catch (err: any) {
+      setError(
+        err?.message ||
+          'GitHub OAuth sign-in is not enabled in this Supabase project.'
+      );
+      setGithubLoading(false);
+      setGithubModalOpen(false);
     }
   };
 
@@ -437,14 +466,28 @@ export const RegisterPage: React.FC = () => {
                 <div className="flex-1 h-px bg-[#EDE6DA]" />
               </div>
 
-              <button
-                type="button"
-                onClick={handleGoogleSignUp}
-                className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
-              >
-                <span className="font-bold text-[#4285F4]">G</span>
-                <span>Continue with Google</span>
-              </button>
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={handleOpenGitHubModal}
+                  disabled={githubLoading}
+                  className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
+                >
+                  <GitHubIcon size={16} />
+                  <span>
+                    {githubLoading ? 'Redirecting to GitHub...' : 'Continue with GitHub'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleGoogleSignUp}
+                  className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <span className="font-bold text-[#4285F4]">G</span>
+                  <span>Continue with Google</span>
+                </button>
+              </div>
 
               <p className="mt-4 text-center text-[12.5px] text-[#6F7169]">
                 Already have an account?{' '}
@@ -477,6 +520,14 @@ export const RegisterPage: React.FC = () => {
           <span>Status</span>
         </div>
       </footer>
+
+      <GitHubConnectModal
+        open={githubModalOpen}
+        onClose={() => setGithubModalOpen(false)}
+        onConfirm={handleGitHubSignUp}
+        busy={githubLoading}
+        title="Continue with GitHub"
+      />
     </div>
   );
 };

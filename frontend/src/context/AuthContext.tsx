@@ -1,7 +1,7 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { Session, User as SupabaseUser } from '@supabase/supabase-js';
 import { authService } from '../services/authService';
-import { authApi } from '../services/api';
+import { authApi, githubApi } from '../services/api';
 import { isSupabaseConfigured } from '../lib/supabase';
 import type { User as AppUser } from '../types';
 
@@ -10,6 +10,9 @@ interface AuthContextValue {
   supabaseUser: SupabaseUser | null;
   session: Session | null;
   accessToken: string | null;
+  /** Transient in-memory GitHub OAuth provider token; never persisted in localStorage. */
+  githubProviderToken: string | null;
+  clearGitHubProviderToken: () => void;
   loading: boolean;
   isAuthenticated: boolean;
   passwordRecoveryMode: boolean;
@@ -21,8 +24,9 @@ interface AuthContextValue {
     password: string
   ) => Promise<{ needsEmailConfirmation: boolean }>;
   signInWithGoogle: () => Promise<void>;
+  signInWithGitHub: (includePrivateRepos?: boolean) => Promise<void>;
   logout: () => Promise<void>;
-  refreshUser: () => Promise<void>;
+  refreshUser: () => Promise<Session | null>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -30,17 +34,30 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 function buildFallbackProfile(sbUser: SupabaseUser): AppUser {
   const fullName =
     (sbUser.user_metadata?.full_name as string | undefined) ||
+    (sbUser.user_metadata?.user_name as string | undefined) ||
     (sbUser.user_metadata?.name as string | undefined) ||
     sbUser.email?.split('@')[0] ||
     'Developer';
   return {
     id: sbUser.id,
+    supabase_user_id: sbUser.id,
     name: fullName,
     email: sbUser.email || '',
-    username: sbUser.email?.split('@')[0] || 'developer',
+    username:
+      (sbUser.user_metadata?.user_name as string | undefined) ||
+      sbUser.email?.split('@')[0] ||
+      'developer',
     status: 'Online',
     created_at: sbUser.created_at,
   };
+}
+
+function isGitHubSession(activeSession: Session | null): boolean {
+  if (!activeSession?.user) return false;
+  const provider = activeSession.user.app_metadata?.provider;
+  if (provider === 'github') return true;
+  const providers = activeSession.user.app_metadata?.providers as string[] | undefined;
+  return Array.isArray(providers) && providers.includes('github');
 }
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
@@ -49,8 +66,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const [session, setSession] = useState<Session | null>(null);
   const [supabaseUser, setSupabaseUser] = useState<SupabaseUser | null>(null);
   const [user, setUser] = useState<AppUser | null>(null);
+  const [githubProviderToken, setGithubProviderToken] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState(false);
+  const syncedProviderTokensRef = useRef<Set<string>>(new Set());
+
+  const captureAndSyncGitHub = async (activeSession: Session | null) => {
+    const providerToken = activeSession?.provider_token;
+    if (!providerToken || !isGitHubSession(activeSession)) return;
+    setGithubProviderToken(providerToken);
+    if (syncedProviderTokensRef.current.has(providerToken)) return;
+    syncedProviderTokensRef.current.add(providerToken);
+    try {
+      await githubApi.sync(providerToken);
+    } catch {
+      // Errors are surfaced cleanly when Dashboard checks status/repositories
+    }
+  };
 
   const syncBackendProfile = async (activeSession: Session | null) => {
     if (!activeSession?.user) {
@@ -63,21 +95,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     } catch {
       setUser(buildFallbackProfile(activeSession.user));
     }
+    await captureAndSyncGitHub(activeSession);
   };
 
-  const refreshUser = async () => {
+  const refreshUser = async (): Promise<Session | null> => {
     if (!isSupabaseConfigured) {
       setSession(null);
       setSupabaseUser(null);
       setUser(null);
+      setGithubProviderToken(null);
       setLoading(false);
-      return;
+      return null;
     }
     const currentSession = await authService.getCurrentSession();
     setSession(currentSession);
     setSupabaseUser(currentSession?.user ?? null);
     await syncBackendProfile(currentSession);
     setLoading(false);
+    return currentSession;
   };
 
   useEffect(() => {
@@ -98,6 +133,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         } else if (event === 'SIGNED_OUT') {
           setPasswordRecoveryMode(false);
           setUser(null);
+          setGithubProviderToken(null);
           setLoading(false);
           return;
         }
@@ -141,6 +177,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     await authService.signInWithGoogle();
   };
 
+  const signInWithGitHub = async (includePrivateRepos = false) => {
+    await authService.signInWithGitHub(includePrivateRepos);
+  };
+
   const logout = async () => {
     try {
       if (session?.access_token) {
@@ -155,6 +195,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       setSession(null);
       setSupabaseUser(null);
       setUser(null);
+      setGithubProviderToken(null);
+      syncedProviderTokensRef.current.clear();
       localStorage.removeItem('codesync-supabase-auth');
     }
   };
@@ -166,6 +208,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         supabaseUser,
         session,
         accessToken: session?.access_token ?? null,
+        githubProviderToken,
+        clearGitHubProviderToken: () => setGithubProviderToken(null),
         loading,
         isAuthenticated: Boolean(session?.access_token && user),
         passwordRecoveryMode,
@@ -173,6 +217,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         signIn,
         signUp,
         signInWithGoogle,
+        signInWithGitHub,
         logout,
         refreshUser,
       }}

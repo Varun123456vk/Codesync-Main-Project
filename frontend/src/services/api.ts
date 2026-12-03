@@ -3,6 +3,10 @@ import type {
   CodeChangeCheck,
   DebugSession,
   FileDiff,
+  GitHubConnectionStatus,
+  GitHubImportResponse,
+  GitHubRepository,
+  GitHubSyncResponse,
   Invitation,
   MemberRole,
   Project,
@@ -250,4 +254,58 @@ export const runsApi = {
     (await apiClient.post<ProjectRun>(`/runs/${runId}/stop`)).data,
   list: async (projectId: string) =>
     (await apiClient.get<ProjectRun[]>(`/projects/${projectId}/runs`)).data,
+};
+
+export const githubApi = {
+  status: async () =>
+    (await apiClient.get<GitHubConnectionStatus>('/integrations/github/status'))
+      .data,
+  sync: async (providerToken: string) =>
+    (
+      await apiClient.post<GitHubSyncResponse>('/integrations/github/sync', {
+        provider_token: providerToken,
+      })
+    ).data,
+  refresh: async (providerToken: string) =>
+    (
+      await apiClient.post<GitHubSyncResponse>('/integrations/github/refresh', {
+        provider_token: providerToken,
+      })
+    ).data,
+  repositories: async (params?: {
+    visibility?: string;
+    language?: string;
+    relationship?: string;
+    q?: string;
+    sort?: 'updated' | 'name';
+  }) =>
+    (
+      await apiClient.get<GitHubRepository[]>(
+        '/integrations/github/repositories',
+        { params }
+      )
+    ).data,
+  importRepository: async (
+    repositoryId: string,
+    providerToken?: string | null,
+    projectName?: string
+  ) =>
+    (
+      await apiClient.post<GitHubImportResponse>(
+        `/integrations/github/repositories/${repositoryId}/import`,
+        {
+          provider_token: providerToken || undefined,
+          project_name: projectName || undefined,
+        },
+        providerToken
+          ? { headers: { 'X-GitHub-Token': providerToken } }
+          : undefined
+      )
+    ).data,
+  disconnect: async () =>
+    (
+      await apiClient.delete<GitHubConnectionStatus>(
+        '/integrations/github/connection'
+      )
+    ).data,
 };

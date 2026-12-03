@@ -63,11 +63,16 @@ class ProjectResponse(BaseModel):
     description: Optional[str]
     icon: str
     owner_id: UUID
+    owner_supabase_user_id: Optional[UUID] = None
     visibility: str
     programming_language: str
     template: str
     status: str
     current_revision: int
+    source_type: str = "manual"
+    github_repository_id: Optional[int] = None
+    github_full_name: Optional[str] = None
+    imported_commit_sha: Optional[str] = None
     user_role: Optional[MemberRole] = None
     collaborators: List[CollaboratorBrief] = []
     file_count: int = 0
