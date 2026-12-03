@@ -2,7 +2,10 @@
 WebSocket routes for Yjs CRDT synchronization, awareness, and real-time project events.
 All WebSocket endpoints verify the Supabase JWT and enforce project membership/roles.
 """
+import asyncio
+import logging
 from uuid import UUID
+import anyio
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Query
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -25,6 +28,60 @@ from app.models.user import MemberRole, ProjectMember
 from app.services.collab_manager import collab_manager
 
 router = APIRouter(tags=["WebSocket Collaboration"])
+logger = logging.getLogger("codesync.ws")
+_yjs_persist_locks: dict[str, asyncio.Lock] = {}
+
+
+def _get_persist_lock(room_id: str) -> asyncio.Lock:
+    lock = _yjs_persist_locks.get(room_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _yjs_persist_locks[room_id] = lock
+    return lock
+
+
+async def _persist_yjs_state(
+    room_id: str,
+    project_uuid: UUID,
+    file_uuid: UUID,
+    create_file_snapshot: bool = False,
+) -> None:
+    snapshot_b64 = collab_manager.get_snapshot_b64(room_id)
+    if not snapshot_b64:
+        return
+    lock = _get_persist_lock(room_id)
+    async with lock:
+        async with AsyncSessionLocal() as db:
+            res = await db.execute(
+                select(YjsDocumentState).where(YjsDocumentState.file_id == file_uuid)
+            )
+            doc_state = res.scalar_one_or_none()
+            if doc_state:
+                doc_state.snapshot_b64 = snapshot_b64
+            else:
+                db.add(
+                    YjsDocumentState(
+                        project_id=project_uuid,
+                        file_id=file_uuid,
+                        snapshot_b64=snapshot_b64,
+                    )
+                )
+            if create_file_snapshot:
+                pf_res = await db.execute(
+                    select(ProjectFile).where(ProjectFile.id == file_uuid)
+                )
+                pf = pf_res.scalar_one_or_none()
+                if pf:
+                    db.add(
+                        FileSnapshot(
+                            file_id=pf.id,
+                            revision=pf.revision,
+                            yjs_state=snapshot_b64.encode("ascii"),
+                            text_content=pf.content,
+                            version_hash=pf.content_hash,
+                        )
+                    )
+            await db.commit()
 
 PRESENCE_COLORS = ["#3B82F6", "#16A34A", "#D97706", "#9333EA", "#DC2626"]
 
@@ -107,6 +164,17 @@ async def yjs_document_ws(
         return
 
     await collab_manager.connect_doc(room_id, websocket)
+    persist_task: asyncio.Task | None = None
+
+    async def _debounced_persist() -> None:
+        try:
+            await asyncio.sleep(0.25)
+            await _persist_yjs_state(room_id, project_uuid, file_uuid, create_file_snapshot=False)
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            logger.exception("Debounced Yjs persistence error in room %s", room_id)
+
     try:
         while True:
             payload = await websocket.receive_bytes()
@@ -114,6 +182,10 @@ async def yjs_document_ws(
                 room_id, websocket, payload, can_edit=can_edit
             )
             if updated_text is not None:
+                if can_edit:
+                    if persist_task and not persist_task.done():
+                        persist_task.cancel()
+                    persist_task = asyncio.create_task(_debounced_persist())
                 await docker_debug_manager.on_source_document_updated(
                     project_id=str(project_uuid),
                     file_id=str(file_uuid),
@@ -123,40 +195,19 @@ async def yjs_document_ws(
                     editor_name=yjs_user_name,
                 )
     except WebSocketDisconnect:
+        pass
+    finally:
+        if persist_task and not persist_task.done():
+            persist_task.cancel()
         await collab_manager.disconnect_doc(room_id, websocket)
         if can_edit:
-            snapshot_b64 = collab_manager.get_snapshot_b64(room_id)
-            if snapshot_b64:
-                async with AsyncSessionLocal() as db:
-                    res = await db.execute(
-                        select(YjsDocumentState).where(YjsDocumentState.file_id == file_uuid)
+            try:
+                with anyio.CancelScope(shield=True):
+                    await _persist_yjs_state(
+                        room_id, project_uuid, file_uuid, create_file_snapshot=True
                     )
-                    doc_state = res.scalar_one_or_none()
-                    if doc_state:
-                        doc_state.snapshot_b64 = snapshot_b64
-                    else:
-                        db.add(
-                            YjsDocumentState(
-                                project_id=project_uuid,
-                                file_id=file_uuid,
-                                snapshot_b64=snapshot_b64,
-                            )
-                        )
-                    pf_res = await db.execute(
-                        select(ProjectFile).where(ProjectFile.id == file_uuid)
-                    )
-                    pf = pf_res.scalar_one_or_none()
-                    if pf:
-                        db.add(
-                            FileSnapshot(
-                                file_id=pf.id,
-                                revision=pf.revision,
-                                yjs_state=snapshot_b64.encode("ascii"),
-                                text_content=pf.content,
-                                version_hash=pf.content_hash,
-                            )
-                        )
-                    await db.commit()
+            except Exception:
+                logger.exception("Failed persisting Yjs state on disconnect in room %s", room_id)
 
 
 @router.websocket("/ws/projects/{project_id}")

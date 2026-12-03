@@ -33,6 +33,8 @@ Thumbs.db
 .coverage
 htmlcov/
 .pytest_cache/
+frontend/test-results/
+frontend/playwright-report/
 
 # Build
 frontend/dist/

@@ -75,6 +75,39 @@
 - **Frontend (`npm.cmd run lint; npm.cmd run build`)**: `oxlint` `Found 30 warnings and 0 errors` (31 files, 828ms); `tsc -b && vite build` `2842 modules transformed`, built in `5.50s`.
 - **Live HTTP Checks**: `GET http://127.0.0.1:8000/health` -> `200 OK` (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`); `GET http://localhost:5173/login` -> `200 OK`.
 
+---
+
+## Phase 9: Testing and Evaluation
+
+### Architectural Decisions & Fixes
+1. **Disconnect Snapshot Persistence Shielding (`ws.py`)**:
+   - Discovered during `T9` multi-room testing that abrupt socket closure could cancel `yjs_document_ws`'s `finally` database commit via `anyio` task cancellation. Replaced `asyncio.shield` with `anyio.CancelScope(shield=True)` plus debounced persistence (`_debounced_persist`), fixing multi-room Yjs snapshot durability across simulated restarts.
+2. **Quantitative Metrics & E2E Tooling**:
+   - Added `tests/test_phase9_evaluation.py` to measure 2-user sync latency (`T1`), 3-user concurrent multi-file convergence (`T2`), server restart restoration (`T9`), and `code-changed` notification timing (`T7`).
+   - Added Vitest unit tests (`src/tests/phase9.unit.test.tsx`) and Playwright Chrome E2E spec (`e2e/codesync.spec.ts`), plus full evaluation matrix in `docs/test-report.md`.
+
+### Files Created
+- `codesync/backend/tests/test_phase9_evaluation.py`
+- `codesync/frontend/vitest.config.ts`
+- `codesync/frontend/src/tests/phase9.unit.test.tsx`
+- `codesync/frontend/playwright.config.ts`
+- `codesync/frontend/e2e/codesync.spec.ts`
+- `codesync/docs/test-report.md`
+
+### Files Modified
+- `codesync/backend/app/api/routes/ws.py`
+- `codesync/frontend/package.json`
+- `codesync/frontend/package-lock.json`
+- `codesync/docs/IMPLEMENTATION_STATUS.md`
+- `codesync/docs/DEVELOPMENT_LOG.md`
+
+### Verification Runs
+- **Backend pytest (`.\venv\Scripts\pytest.exe -v`)**: `19 passed, 2 skipped, 1 warning in 76.23s`.
+- **Frontend Unit Tests (`npm.cmd test`)**: `3 passed (3)` (`479ms` tests).
+- **Frontend Lint & Build**: `oxlint` `Found 30 warnings and 0 errors` (`35` files); `tsc -b && vite build` `2842` modules in `4.82s`.
+- **Playwright Chrome E2E (`npm.cmd run test:e2e`)**: `1 passed, 1 skipped` in `8.8s`.
+
+
 
 ---
 
@@ -145,5 +178,38 @@
 - **Backend pytest (`.\venv\Scripts\pytest.exe -v`)**: `16 passed, 2 skipped, 1 warning in 69.69s` (`test_phase8_reliability.py`: 2 passed).
 - **Frontend (`npm.cmd run lint; npm.cmd run build`)**: `oxlint` `Found 30 warnings and 0 errors` (31 files, 828ms); `tsc -b && vite build` `2842 modules transformed`, built in `5.50s`.
 - **Live HTTP Checks**: `GET http://127.0.0.1:8000/health` -> `200 OK` (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`); `GET http://localhost:5173/login` -> `200 OK`.
+
+---
+
+## Phase 9: Testing and Evaluation
+
+### Architectural Decisions & Fixes
+1. **Disconnect Snapshot Persistence Shielding (`ws.py`)**:
+   - Discovered during `T9` multi-room testing that abrupt socket closure could cancel `yjs_document_ws`'s `finally` database commit via `anyio` task cancellation. Replaced `asyncio.shield` with `anyio.CancelScope(shield=True)` plus debounced persistence (`_debounced_persist`), fixing multi-room Yjs snapshot durability across simulated restarts.
+2. **Quantitative Metrics & E2E Tooling**:
+   - Added `tests/test_phase9_evaluation.py` to measure 2-user sync latency (`T1`), 3-user concurrent multi-file convergence (`T2`), server restart restoration (`T9`), and `code-changed` notification timing (`T7`).
+   - Added Vitest unit tests (`src/tests/phase9.unit.test.tsx`) and Playwright Chrome E2E spec (`e2e/codesync.spec.ts`), plus full evaluation matrix in `docs/test-report.md`.
+
+### Files Created
+- `codesync/backend/tests/test_phase9_evaluation.py`
+- `codesync/frontend/vitest.config.ts`
+- `codesync/frontend/src/tests/phase9.unit.test.tsx`
+- `codesync/frontend/playwright.config.ts`
+- `codesync/frontend/e2e/codesync.spec.ts`
+- `codesync/docs/test-report.md`
+
+### Files Modified
+- `codesync/backend/app/api/routes/ws.py`
+- `codesync/frontend/package.json`
+- `codesync/frontend/package-lock.json`
+- `codesync/docs/IMPLEMENTATION_STATUS.md`
+- `codesync/docs/DEVELOPMENT_LOG.md`
+
+### Verification Runs
+- **Backend pytest (`.\venv\Scripts\pytest.exe -v`)**: `19 passed, 2 skipped, 1 warning in 76.23s`.
+- **Frontend Unit Tests (`npm.cmd test`)**: `3 passed (3)` (`479ms` tests).
+- **Frontend Lint & Build**: `oxlint` `Found 30 warnings and 0 errors` (`35` files); `tsc -b && vite build` `2842` modules in `4.82s`.
+- **Playwright Chrome E2E (`npm.cmd run test:e2e`)**: `1 passed, 1 skipped` in `8.8s`.
+
 
 

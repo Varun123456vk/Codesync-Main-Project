@@ -54,10 +54,20 @@
   - Added keyboard shortcuts (`Ctrl/Cmd+S`, `Ctrl/Cmd+Enter`, `F5`, `Shift+F5`, `F6`, `F10`, `F11`, `Shift+F11`) with a shortcuts reference modal.
   - Added Dark / Light editor theme toggle (`codesync-terra-dark` / `codesync-terra-light`), mobile/tablet right panel drawer toggle (`lg:hidden`), and explicit loading & retryable error banners across IDE, Team Workspace, and Changes pages.
 
+### Phase 9: Testing and Evaluation (Completed)
+- **T1–T10 Verification & Benchmark Suite (`codesync/backend/tests/test_phase9_evaluation.py`)**:
+  - Covers simultaneous same-line concurrent edits (`T1`), 3-user multi-file editing (`T2`), server restart Yjs document restoration from `yjs_documents` (`T9`), and `code-changed` notification delivery latency (`T7`).
+  - Hardened `yjs_document_ws` disconnect cleanup in `backend/app/api/routes/ws.py` with `anyio.CancelScope(shield=True)` + debounced snapshot persistence so rapid disconnects never cancel PostgreSQL commits mid-flight.
+- **Frontend Unit & Dual-Browser Playwright E2E Suites (`codesync/frontend/`)**:
+  - Added `vitest`, `@testing-library/react`, `@testing-library/jest-dom`, `jsdom`, and `@playwright/test`.
+  - Created `src/tests/phase9.unit.test.tsx` (`npm.cmd test`: 3/3 passed) and `e2e/codesync.spec.ts` (`npm.cmd run test:e2e`: 1 passed, 1 credential-gated test skipped).
+- **Test Report (`codesync/docs/test-report.md`)**:
+  - Recorded complete `T1`–`T10` verification matrix and quantitative evaluation measurements (`3.875 ms` avg sync latency, `3` concurrent users / `100%` convergence, `508.28 ms` `code-changed` notification latency).
+
 ---
 
 ## Verification & Environment Status
-- **Backend Automated Test Suite** (`.\venv\Scripts\pytest.exe -v` in `codesync/backend`): `16 passed, 2 skipped, 1 warning in 69.69s` (`test_phase8_reliability.py`: 2 passed; `test_phase7_code_change_awareness.py`: 1 passed; `test_collaborative_debug_cdp.py`: 2 passed, 1 skipped live Docker; `test_execution_sandbox.py`: 3 passed, 1 skipped live Docker; plus all 8 auth/e2e/dashboard tests).
-- **Frontend Verification**: `npm.cmd run lint` (`0 errors`, `30 warnings` across 31 files, 828ms) and `npm.cmd run build` (`tsc -b && vite build`, 2842 modules, built in 5.50s).
+- **Backend Automated Test Suite** (`.\venv\Scripts\pytest.exe -v` in `codesync/backend`): `19 passed, 2 skipped, 1 warning in 76.23s` (`test_phase9_evaluation.py`: 3 passed; `test_phase8_reliability.py`: 2 passed; `test_phase7_code_change_awareness.py`: 1 passed; `test_collaborative_debug_cdp.py`: 2 passed, 1 skipped live Docker; `test_execution_sandbox.py`: 3 passed, 1 skipped live Docker; plus 8 auth/e2e/dashboard tests).
+- **Frontend Verification**: `npm.cmd test` (`3 passed`), `npm.cmd run lint` (`0 errors`, `30 warnings` across 35 files, 727ms), `npm.cmd run build` (`tsc -b && vite build`, 2842 modules, built in 4.82s), and `npm.cmd run test:e2e` (`1 passed, 1 skipped` in 8.8s via Chrome channel).
 - **Live Services Verified Running**: PostgreSQL 17 (`127.0.0.1:5432`), FastAPI backend (`http://127.0.0.1:8000/health` -> `200`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`), Vite frontend (`http://localhost:5173/login` -> `200`).
 - **Environment Limitation**: Docker CLI / Docker Engine is not installed on the current Windows host, so live Docker container execution and interactive live CDP debugging sessions remain blocked by host Docker unavailability until Docker Desktop is installed and `codesync-node-sandbox:latest` is built.
