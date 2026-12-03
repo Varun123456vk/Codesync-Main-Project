@@ -19,8 +19,8 @@ Copy `codesync/frontend/.env.example` to `codesync/frontend/.env` and supply you
 
 ```bash
 # codesync/frontend/.env
-VITE_SUPABASE_URL=https://<your-project-ref>.supabase.co
-VITE_SUPABASE_PUBLISHABLE_KEY=<your-publishable-or-anon-key>
+VITE_SUPABASE_URL=https://ubvfigmqhmgnymsjbzqt.supabase.co
+VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_JXD9En16gH7fmMxlzwQIjw_g9ycAE_u
 VITE_API_URL=http://127.0.0.1:8000/api
 VITE_WS_URL=ws://127.0.0.1:8000
 ```
@@ -29,7 +29,7 @@ And in `codesync/.env`:
 
 ```bash
 # Backend Supabase JWKS Verification
-SUPABASE_URL=https://<your-project-ref>.supabase.co
+SUPABASE_URL=https://ubvfigmqhmgnymsjbzqt.supabase.co
 SUPABASE_ISSUER=https://<your-project-ref>.supabase.co/auth/v1
 SUPABASE_JWKS_URL=https://<your-project-ref>.supabase.co/auth/v1/.well-known/jwks.json
 SUPABASE_AUDIENCE=authenticated
@@ -61,7 +61,24 @@ In the Supabase Dashboard:
 
 ---
 
-## 4. Google OAuth Setup (Optional)
+## 4. GitHub OAuth Setup (Required for "Continue with GitHub" & Repository Sync)
+
+1. In GitHub, go to **Settings** → **Developer settings** → **OAuth Apps** → **New OAuth App**.
+2. Fill in the OAuth App fields:
+   - **Application name**: `CodeSync Local`
+   - **Homepage URL**: `http://localhost:5173`
+   - **Authorization callback URL**: `https://<your-project-ref>.supabase.co/auth/v1/callback`
+3. Click **Register application**, copy the **Client ID**, and click **Generate a new client secret** to copy the **Client Secret**.
+4. In Supabase Dashboard, go to **Authentication** → **Providers** → **GitHub**:
+   - Turn **ON** GitHub provider.
+   - Paste the **Client ID** and **Client Secret**.
+   - Click **Save**.
+
+> **Least-Privilege Scopes:** CodeSync offers **Public Repositories Only** (`read:user user:email`) and **Include Private Repositories** (`read:user user:email repo`) with an explicit permission disclosure before OAuth redirect. Provider tokens are kept transiently in browser memory and never stored in plaintext in PostgreSQL or `localStorage`.
+
+---
+
+## 5. Google OAuth Setup (Optional)
 
 1. Open the [Google Cloud Console](https://console.cloud.google.com/).
 2. Create an **OAuth 2.0 Client ID** under **APIs & Services** > **Credentials**.
@@ -76,7 +93,7 @@ In the Supabase Dashboard:
 
 ---
 
-## 5. Architecture & Flow Overview
+## 6. Architecture & Flow Overview
 
 ```
                ┌────────────────────────────────────────────────────────┐
@@ -108,7 +125,7 @@ In the Supabase Dashboard:
 
 ---
 
-## 6. Running the Application
+## 7. Running the Application
 
 ### 1. Launch FastAPI Backend
 ```powershell
@@ -126,7 +143,7 @@ Open `http://localhost:5173/login` in your browser.
 
 ---
 
-## 7. Automated Test Suite
+## 8. Automated Test Suite
 
 Run the backend test suite:
 ```powershell
