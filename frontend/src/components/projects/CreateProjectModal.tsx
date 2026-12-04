@@ -121,7 +121,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
       setError(
         typeof detail === 'string'
           ? detail
-          : 'Failed to create project. Please check your inputs.'
+          : 'Unable to create project. Please try again.'
       );
     } finally {
       setSubmitting(false);
@@ -399,11 +399,15 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
         </div>
 
         <div className="px-6 py-4 bg-[#FAF6F0] border-t border-[#EDE6DA] flex items-center justify-end gap-3">
-          <SecondaryButton type="button" onClick={onClose}>
+          <SecondaryButton type="button" onClick={onClose} disabled={submitting}>
             Cancel
           </SecondaryButton>
-          <PrimaryButton type="submit" disabled={submitting}>
-            {submitting ? 'Creating Project...' : 'Create Project'}
+          <PrimaryButton
+            type="submit"
+            loading={submitting}
+            loadingText="Creating project..."
+          >
+            Create Project
           </PrimaryButton>
         </div>
       </form>

@@ -260,5 +260,51 @@
 - **Frontend (`npm.cmd test -- --run; npm.cmd run lint; npm.cmd run build`)**: Vitest `3 passed (3)`; `oxlint` `0 errors` (`32 warnings` across 40 files); `tsc -b && vite build` `2847` modules built in `6.42s`.
 - **Playwright Chrome E2E (`npm.cmd run test:e2e`)**: `1 passed, 1 credential-gated skipped`.
 
+---
+
+## Global Loading States, Navigation Feedback & Interaction Animations
+
+### Architectural Decisions
+1. **Flicker-Free Global Navigation Bar & Failsafe Guard (`LoadingContext.tsx`, `LoadingStates.tsx`)**:
+   - Implemented `LoadingProvider` managing `isNavigating`, `startNavigation()`, and `finishNavigation()` with a `120 ms` visibility debounce so fast route switches never flash a progress bar, automatic settle on route changes, and an `8000 ms` hard failsafe so the top `PageProgressBar` never remains stuck indefinitely.
+   - Kept timer and progress side effects outside React `setState` updaters via `barActiveRef` for strict React correctness.
+2. **Terra Loading Primitives & Motion Accessibility (`LoadingStates.tsx`, `TerraUI.tsx`, `theme.css`)**:
+   - Added `PageProgressBar`, `PageLoading`, `ButtonLoader`, `InlineLoader`, `SkeletonCard`, `SkeletonTable`, `SkeletonAvatar`, `SkeletonProjectExplorer`, `EditorLoading`, `GitHubLoading`, `EmptyState`, and `ErrorState` with Terra warm stone/green/red tokens, `.terra-skeleton` shimmer, `.terra-pressable` click feedback, keyboard `:focus-visible` green outline, and `@media (prefers-reduced-motion: reduce)`.
+   - Extended `PrimaryButton` and `SecondaryButton` with `loading` and `loadingText` props (auto-disabling buttons and setting `aria-busy`).
+3. **End-to-End Integration Across Workspaces, IDE, Debugger & Auth**:
+   - Integrated loaders, duplicate-click prevention, skeletons, file-switching overlays, debugger busy indicators, and retryable `ErrorState` banners without redesigning any of the 8 existing screens.
+
+### Files Created
+- `codesync/frontend/src/components/common/LoadingStates.tsx`
+- `codesync/frontend/src/context/LoadingContext.tsx`
+- `codesync/frontend/src/tests/loadingStates.test.tsx`
+
+### Files Modified
+- `codesync/frontend/src/styles/theme.css`
+- `codesync/frontend/src/App.tsx`
+- `codesync/frontend/src/components/common/TerraUI.tsx`
+- `codesync/frontend/src/components/common/ConfirmDialog.tsx`
+- `codesync/frontend/src/components/common/InviteCollaboratorModal.tsx`
+- `codesync/frontend/src/components/projects/CreateProjectModal.tsx`
+- `codesync/frontend/src/components/github/GitHubRepositoriesSection.tsx`
+- `codesync/frontend/src/components/ide/ProjectExplorer.tsx`
+- `codesync/frontend/src/components/ide/CodeChangeBanner.tsx`
+- `codesync/frontend/src/components/layout/WorkspaceShell.tsx`
+- `codesync/frontend/src/pages/LoginPage.tsx`
+- `codesync/frontend/src/pages/RegisterPage.tsx`
+- `codesync/frontend/src/pages/DashboardPage.tsx`
+- `codesync/frontend/src/pages/TeamWorkspacePage.tsx`
+- `codesync/frontend/src/pages/IdePage.tsx`
+- `codesync/frontend/src/pages/DebugWorkspacePage.tsx`
+- `codesync/frontend/src/pages/ChangesPage.tsx`
+- `codesync/frontend/src/pages/SettingsPage.tsx`
+- `codesync/frontend/src/pages/InvitationAcceptPage.tsx`
+- `codesync/docs/IMPLEMENTATION_STATUS.md`
+- `codesync/docs/DEVELOPMENT_LOG.md`
+
+### Verification Runs
+- **Frontend Unit Tests (`npm.cmd test -- --run`)**: `Test Files 2 passed (2)`, `Tests 8 passed (8)` (`loadingStates.test.tsx`: 5 passed; `phase9.unit.test.tsx`: 3 passed).
+- **Frontend Lint & Build (`npm.cmd run lint; npm.cmd run build`)**: `oxlint` `Found 35 warnings and 0 errors` (43 files); `tsc -b && vite build` (`2849 modules transformed`, built in `5.19s`).
+- **Playwright Headless Chrome Verification**: `verify_loading_ui.mjs` verified `/login`, `/register`, and `/settings` redirect settle with `0` active `progressbar` elements and `0` page/console errors; `npm.cmd run test:e2e` reported `1 passed, 1 skipped` (credential-gated dual-user test skipped).
 
 

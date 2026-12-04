@@ -10,8 +10,10 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLoading } from '../context/LoadingContext';
 import { authApi } from '../services/api';
 import { WorkspaceShell } from '../components/layout/WorkspaceShell';
+import { ErrorState, InlineLoader } from '../components/common/LoadingStates';
 import {
   Avatar,
   PrimaryButton,
@@ -21,6 +23,7 @@ import {
 
 export const SettingsPage: React.FC = () => {
   const { user, supabaseUser, logout, refreshUser } = useAuth();
+  const { finishNavigation } = useLoading();
   const navigate = useNavigate();
 
   const [fullName, setFullName] = useState(user?.full_name || user?.name || '');
@@ -42,6 +45,7 @@ export const SettingsPage: React.FC = () => {
     user?.preferences?.realtime_notifications !== false
   );
 
+  const [profileLoading, setProfileLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -62,13 +66,16 @@ export const SettingsPage: React.FC = () => {
         setRealtimeNotifications(fresh.preferences?.realtime_notifications !== false);
       } catch {
         // Fallback to context user if offline
+      } finally {
+        if (active) setProfileLoading(false);
+        finishNavigation();
       }
     };
     void loadProfile();
     return () => {
       active = false;
     };
-  }, []);
+  }, [finishNavigation]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,9 +145,11 @@ export const SettingsPage: React.FC = () => {
         </div>
       )}
 
-      {error && (
-        <div className="mt-4 px-4 py-2.5 rounded-[10px] bg-[#FDECEB] border border-[#F4C7C3] text-[#9E3530] text-[13px]">
-          {error}
+      {error && <ErrorState message={error} className="mt-4" />}
+
+      {profileLoading && (
+        <div className="mt-4">
+          <InlineLoader text="Loading profile settings..." />
         </div>
       )}
 
@@ -296,9 +305,13 @@ export const SettingsPage: React.FC = () => {
             </div>
 
             <div className="flex justify-end pt-2">
-              <PrimaryButton type="submit" disabled={saving}>
+              <PrimaryButton
+                type="submit"
+                loading={saving}
+                loadingText="Saving preferences..."
+              >
                 <Save size={14} />
-                <span>{saving ? 'Saving Settings...' : 'Save Preferences'}</span>
+                <span>Save Preferences</span>
               </PrimaryButton>
             </div>
           </section>

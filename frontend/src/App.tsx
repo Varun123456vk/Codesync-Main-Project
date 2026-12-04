@@ -1,6 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { LoadingProvider } from './context/LoadingContext';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { AuthCallbackPage } from './pages/AuthCallbackPage';
@@ -12,7 +13,7 @@ import { DebugWorkspacePage } from './pages/DebugWorkspacePage';
 import { ChangesPage } from './pages/ChangesPage';
 import { InvitationAcceptPage } from './pages/InvitationAcceptPage';
 import { SettingsPage } from './pages/SettingsPage';
-import { CodeSyncLogo } from './components/common/CodeSyncLogo';
+import { PageLoading } from './components/common/LoadingStates';
 import { getRedirectFromSearch } from './utils/authRedirect';
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
@@ -20,12 +21,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
 }) => {
   const { isAuthenticated, loading, passwordRecoveryMode } = useAuth();
   if (loading) {
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#FAF6F0] text-[#6F7169] text-[14px]">
-        <CodeSyncLogo size={38} />
-        <span>Loading CodeSync workspace...</span>
-      </div>
-    );
+    return <PageLoading message="Loading your workspace..." />;
   }
   if (passwordRecoveryMode) {
     return <Navigate to="/reset-password" replace />;
@@ -41,11 +37,7 @@ const PublicOnlyRoute: React.FC<{ children: React.ReactNode }> = ({
 }) => {
   const { isAuthenticated, loading } = useAuth();
   if (loading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#FAF6F0] text-[#6F7169] text-[14px]">
-        Loading CodeSync...
-      </div>
-    );
+    return <PageLoading message="Loading CodeSync..." />;
   }
   if (isAuthenticated) {
     const safeTarget = getRedirectFromSearch(window.location.search);
@@ -58,7 +50,8 @@ export function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <Routes>
+        <LoadingProvider>
+          <Routes>
           <Route
             path="/login"
             element={
@@ -137,6 +130,7 @@ export function App() {
           />
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>
+        </LoadingProvider>
       </BrowserRouter>
     </AuthProvider>
   );

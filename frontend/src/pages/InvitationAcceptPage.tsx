@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, Mail, ShieldCheck, XCircle } from 'lucide-react';
+import { CheckCircle2, Mail, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { teamApi } from '../services/api';
 import type { InvitationPreview } from '../types';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
+import { ErrorState, PageLoading } from '../components/common/LoadingStates';
 import { PrimaryButton, SecondaryButton, StatusBadge } from '../components/common/TerraUI';
 
 export const InvitationAcceptPage: React.FC = () => {
@@ -91,21 +92,18 @@ export const InvitationAcceptPage: React.FC = () => {
 
       <div className="w-full max-w-[490px] bg-white rounded-[18px] border border-[#E6DED1] p-7 shadow-(--shadow-card) space-y-5">
         {loading || authLoading ? (
-          <div className="py-8 text-center text-[13.5px] text-[#6F7169]">
-            Verifying your CodeSync invitation...
-          </div>
+          <PageLoading
+            fullScreen={false}
+            message="Verifying your CodeSync invitation..."
+          />
         ) : error && !preview ? (
-          <div className="space-y-4 text-center py-3">
-            <div className="mx-auto w-12 h-12 rounded-2xl bg-[#FDECEB] text-[#C84C45] flex items-center justify-center">
-              <XCircle size={24} />
+          <div className="space-y-4 py-2">
+            <ErrorState title="Invitation Unavailable" message={error} />
+            <div className="text-center">
+              <Link to="/dashboard">
+                <PrimaryButton type="button">Return to Dashboard</PrimaryButton>
+              </Link>
             </div>
-            <h1 className="font-serif-editorial text-[24px] font-semibold">
-              Invitation Unavailable
-            </h1>
-            <p className="text-[13.5px] text-[#6F7169] leading-relaxed">{error}</p>
-            <Link to="/dashboard">
-              <PrimaryButton type="button">Return to Dashboard</PrimaryButton>
-            </Link>
           </div>
         ) : preview ? (
           <>
@@ -149,10 +147,7 @@ export const InvitationAcceptPage: React.FC = () => {
             </div>
 
             {(error || preview.reason) && (
-              <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-[10px] bg-[#FDECEB] border border-[#F4C7C3] text-[12.5px] text-[#9E3530]">
-                <AlertTriangle size={15} className="shrink-0 mt-0.5" />
-                <span>{error || preview.reason}</span>
-              </div>
+              <ErrorState message={error || preview.reason || ''} />
             )}
 
             <div className="flex items-center justify-end gap-2.5 pt-1">
@@ -165,11 +160,13 @@ export const InvitationAcceptPage: React.FC = () => {
               </SecondaryButton>
               <PrimaryButton
                 type="button"
-                disabled={busy || !preview.can_accept}
+                loading={busy}
+                loadingText="Accepting invitation..."
+                disabled={!preview.can_accept}
                 onClick={handleAccept}
               >
                 <CheckCircle2 size={14} />
-                <span>{busy ? 'Joining...' : 'Accept Invitation'}</span>
+                <span>Accept Invitation</span>
               </PrimaryButton>
             </div>
           </>

@@ -26,6 +26,7 @@ import {
   SecondaryButton,
   StatusBadge,
 } from '../common/TerraUI';
+import { EmptyState, GitHubLoading } from '../common/LoadingStates';
 
 interface GitHubRepositoriesSectionProps {
   connection: GitHubConnectionStatus;
@@ -199,17 +200,14 @@ export const GitHubRepositoriesSection: React.FC<
               <SecondaryButton
                 type="button"
                 onClick={hasLiveProviderToken ? onRefresh : onConnect}
-                disabled={syncing || connecting}
+                loading={syncing}
+                loadingText="Fetching repositories..."
+                disabled={connecting}
                 className="text-[12.5px] py-1.5"
               >
-                <RefreshCw
-                  size={14}
-                  className={syncing ? 'animate-spin' : ''}
-                />
+                <RefreshCw size={14} />
                 <span>
-                  {syncing
-                    ? 'Fetching repositories...'
-                    : hasLiveProviderToken
+                  {hasLiveProviderToken
                     ? 'Refresh Repositories'
                     : 'Reconnect GitHub to Refresh'}
                 </span>
@@ -218,7 +216,7 @@ export const GitHubRepositoriesSection: React.FC<
               <button
                 type="button"
                 onClick={onDisconnect}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] border border-[#F4C7C3] bg-[#FDECEB]/60 text-[#B33A34] text-[12.5px] font-medium hover:bg-[#FDECEB] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] border border-[#F4C7C3] bg-[#FDECEB]/60 text-[#B33A34] text-[12.5px] font-medium hover:bg-[#FDECEB] terra-pressable cursor-pointer"
               >
                 <Unlink size={14} />
                 <span>Disconnect</span>
@@ -228,13 +226,12 @@ export const GitHubRepositoriesSection: React.FC<
             <PrimaryButton
               type="button"
               onClick={onConnect}
-              disabled={connecting}
+              loading={connecting}
+              loadingText="Connecting to GitHub..."
               className="text-[12.5px] py-1.5"
             >
               <GitHubIcon size={14} />
-              <span>
-                {connecting ? 'Connecting to GitHub...' : 'Connect GitHub'}
-              </span>
+              <span>Connect GitHub</span>
             </PrimaryButton>
           )}
         </div>
@@ -364,34 +361,30 @@ export const GitHubRepositoriesSection: React.FC<
 
       {/* Repository List States */}
       {loading || syncing ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {[1, 2, 3, 4].map((n) => (
-            <div
-              key={n}
-              className="h-36 rounded-[14px] bg-[#FAF6F0] border border-[#E6DED1] p-4 animate-pulse"
-            />
-          ))}
-        </div>
+        <GitHubLoading
+          message={
+            syncing
+              ? 'Synchronizing GitHub repositories...'
+              : 'Fetching GitHub repositories...'
+          }
+        />
       ) : !connection.connected ? (
-        <div className="rounded-[14px] bg-[#FAF6F0] border border-dashed border-[#D8CFC1] p-8 text-center">
-          <div className="mx-auto w-11 h-11 rounded-full bg-white border border-[#E6DED1] text-[#4A7C59] flex items-center justify-center mb-3">
-            <FolderGit2 size={20} />
-          </div>
-          <div className="text-[14.5px] font-semibold text-[#242821]">
-            GitHub account not connected
-          </div>
-          <p className="mt-1 text-[12.5px] text-[#6F7169] max-w-[460px] mx-auto">
-            Sign in with GitHub or authorize repository access to automatically fetch
-            and selectively import your repositories into CodeSync.
-          </p>
-          <PrimaryButton
-            type="button"
-            onClick={onConnect}
-            className="mt-4 text-[12.5px]"
-          >
-            <GitHubIcon size={14} /> Connect GitHub
-          </PrimaryButton>
-        </div>
+        <EmptyState
+          icon={<FolderGit2 size={20} />}
+          title="GitHub account not connected"
+          description="Sign in with GitHub or authorize repository access to automatically fetch and selectively import your repositories into CodeSync."
+          action={
+            <PrimaryButton
+              type="button"
+              onClick={onConnect}
+              loading={connecting}
+              loadingText="Connecting..."
+              className="text-[12.5px]"
+            >
+              <GitHubIcon size={14} /> Connect GitHub
+            </PrimaryButton>
+          }
+        />
       ) : filteredRepos.length === 0 ? (
         <div className="rounded-[14px] bg-[#FAF6F0] border border-[#E6DED1] p-8 text-center">
           <div className="text-[14px] font-semibold text-[#242821]">
@@ -519,16 +512,13 @@ export const GitHubRepositoriesSection: React.FC<
                         </span>
                         <PrimaryButton
                           type="button"
-                          disabled={isImporting}
+                          loading={isImporting}
+                          loadingText="Importing..."
                           onClick={() => onImport(repo)}
                           className="text-[12px] py-1.5 px-3"
                         >
                           <Download size={13} />
-                          <span>
-                            {isImporting
-                              ? 'Importing...'
-                              : 'Import to CodeSync'}
-                          </span>
+                          <span>Import to CodeSync</span>
                         </PrimaryButton>
                       </>
                     )}

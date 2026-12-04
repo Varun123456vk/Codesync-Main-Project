@@ -23,6 +23,7 @@ import { isSupabaseConfigured } from '../lib/supabase';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
 import { GitHubIcon } from '../components/common/GitHubIcon';
 import { GitHubConnectModal } from '../components/github/GitHubConnectModal';
+import { ButtonLoader } from '../components/common/LoadingStates';
 
 function getPasswordStrength(pw: string): { score: number; label: string } {
   if (!pw) return { score: 0, label: 'Requirement check' };
@@ -452,11 +453,14 @@ export const RegisterPage: React.FC = () => {
 
                 <button
                   type="submit"
-                  disabled={loading}
-                  className="w-full h-[42px] px-4 rounded-[10px] bg-[#4A7C59] hover:bg-[#3D684A] text-white font-medium text-[13.5px] flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
+                  disabled={loading || githubLoading}
+                  aria-busy={loading || undefined}
+                  className="w-full h-[42px] px-4 rounded-[10px] bg-[#4A7C59] hover:bg-[#3D684A] text-white font-medium text-[13.5px] flex items-center justify-center gap-2 terra-pressable disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  <span>{loading ? 'Creating Account...' : 'Create Account'}</span>
-                  <ArrowRight size={15} />
+                  <ButtonLoader loading={loading} loadingText="Creating account...">
+                    <span>Create Account</span>
+                    <ArrowRight size={15} />
+                  </ButtonLoader>
                 </button>
               </form>
 
@@ -472,7 +476,8 @@ export const RegisterPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleGoogleSignUp}
-                  className="w-full h-[42px] px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+                  disabled={loading || githubLoading}
+                  className="w-full h-[42px] px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 terra-pressable disabled:opacity-60 cursor-pointer"
                 >
                   <span className="font-bold text-[#4285F4]">G</span>
                   <span>Continue with Google</span>
@@ -481,13 +486,17 @@ export const RegisterPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleOpenGitHubModal}
-                  disabled={githubLoading}
-                  className="w-full h-[42px] px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
+                  disabled={loading || githubLoading}
+                  aria-busy={githubLoading || undefined}
+                  className="w-full h-[42px] px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 terra-pressable disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  <GitHubIcon size={16} />
-                  <span>
-                    {githubLoading ? 'Redirecting to GitHub...' : 'Continue with GitHub'}
-                  </span>
+                  <ButtonLoader
+                    loading={githubLoading}
+                    loadingText="Redirecting to GitHub..."
+                    icon={<GitHubIcon size={16} />}
+                  >
+                    <span>Continue with GitHub</span>
+                  </ButtonLoader>
                 </button>
               </div>
 
@@ -495,7 +504,7 @@ export const RegisterPage: React.FC = () => {
                 Already have an account?{' '}
                 <Link
                   to={buildAuthRouteWithRedirect('/login', location.search)}
-                  className="font-semibold text-[#4A7C59] hover:underline"
+                  className="font-semibold text-[#4A7C59] hover:underline terra-pressable inline-block"
                 >
                   Sign in
                 </Link>

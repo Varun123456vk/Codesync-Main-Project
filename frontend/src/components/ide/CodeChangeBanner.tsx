@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw, RotateCcw, X } from 'lucide-react';
 import type { ChangedLineRange } from '../../types';
+import { ButtonLoader } from '../common/LoadingStates';
 
 interface CodeChangeBannerProps {
   filePath: string;
@@ -64,29 +65,43 @@ export const CodeChangeBanner: React.FC<CodeChangeBannerProps> = ({
           <button
             type="button"
             disabled={restarting}
+            aria-busy={restarting || undefined}
             onClick={onRestartDebugging}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[7px] bg-[#C84C45] hover:bg-[#B33D37] text-white text-[11.5px] font-semibold disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[7px] bg-[#C84C45] hover:bg-[#B33D37] text-white text-[11.5px] font-semibold disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed transition-colors terra-pressable"
           >
-            <RotateCcw size={12} className={restarting ? 'animate-spin' : ''} />
-            <span>{restarting ? 'Restarting...' : 'Restart Debugging'}</span>
+            <ButtonLoader
+              loading={restarting}
+              loadingText="Restarting..."
+              icon={<RotateCcw size={12} />}
+              spinnerSize={12}
+            >
+              Restart Debugging
+            </ButtonLoader>
           </button>
         )}
 
         <button
           type="button"
           disabled={refreshing}
+          aria-busy={refreshing || undefined}
           onClick={onRefreshView}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[7px] bg-[#3C321E] hover:bg-[#4C3F27] border border-[#634C22] text-[#FCE3AE] text-[11.5px] font-medium disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed transition-colors"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[7px] bg-[#3C321E] hover:bg-[#4C3F27] border border-[#634C22] text-[#FCE3AE] text-[11.5px] font-medium disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed transition-colors terra-pressable"
         >
-          <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} />
-          <span>{refreshing ? 'Refreshing...' : 'Refresh View'}</span>
+          <ButtonLoader
+            loading={refreshing}
+            loadingText="Refreshing..."
+            icon={<RefreshCw size={12} />}
+            spinnerSize={12}
+          >
+            Refresh View
+          </ButtonLoader>
         </button>
 
         <button
           type="button"
           onClick={onDismiss}
           title="Dismiss notification (debug session remains marked Stale)"
-          className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] hover:bg-[#3C321E] text-[#DFC184] hover:text-[#FCE3AE] text-[11.5px] cursor-pointer transition-colors"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] hover:bg-[#3C321E] text-[#DFC184] hover:text-[#FCE3AE] text-[11.5px] cursor-pointer transition-colors terra-pressable"
         >
           <X size={13} />
           <span>Dismiss</span>

@@ -14,10 +14,12 @@ import {
   Upload,
 } from 'lucide-react';
 import type { ProjectFile } from '../../types';
+import { SkeletonProjectExplorer } from '../common/LoadingStates';
 
 interface ProjectExplorerProps {
   projectName: string;
   files: ProjectFile[];
+  loading?: boolean;
   activeFileId: string | null;
   dirtyFileIds?: Set<string>;
   collaboratorFiles?: Record<string, string[]>; // filePath -> list of initials
@@ -106,6 +108,7 @@ function fileBadge(name: string) {
 export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({
   projectName,
   files,
+  loading = false,
   activeFileId,
   dirtyFileIds,
   collaboratorFiles = {},
@@ -405,7 +408,9 @@ export const ProjectExplorer: React.FC<ProjectExplorerProps> = ({
           </div>
         )}
 
-        {tree.length === 0 ? (
+        {loading && files.length === 0 ? (
+          <SkeletonProjectExplorer />
+        ) : tree.length === 0 ? (
           <div className="px-3 py-4 text-center text-[11.5px] text-[#6F7169] space-y-2">
             <div>{search ? 'No files match your search.' : 'No files in this project yet.'}</div>
             {!search && !readOnly && (onCreateFile || onUploadFiles) && (

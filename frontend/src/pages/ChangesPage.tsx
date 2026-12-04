@@ -14,6 +14,7 @@ import {
   Terminal as TerminalIcon,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLoading } from '../context/LoadingContext';
 import { debugApi, filesApi, projectsApi } from '../services/api';
 import type {
   CodeChangeCheck,
@@ -23,6 +24,11 @@ import type {
   RevisionEvent,
 } from '../types';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
+import {
+  ErrorState,
+  PageLoading,
+  SkeletonCard,
+} from '../components/common/LoadingStates';
 import {
   Avatar,
   AvatarGroup,
@@ -34,6 +40,7 @@ import {
 export const ChangesPage: React.FC = () => {
   const { projectId = '' } = useParams<{ projectId: string }>();
   const { user } = useAuth();
+  const { startNavigation, finishNavigation } = useLoading();
   const navigate = useNavigate();
 
   const [project, setProject] = useState<Project | null>(null);
@@ -93,6 +100,7 @@ export const ChangesPage: React.FC = () => {
       setErrorMsg(err?.response?.data?.detail || 'Failed to load revision history for this project.');
     } finally {
       setLoading(false);
+      finishNavigation();
     }
   };
 
@@ -214,8 +222,11 @@ export const ChangesPage: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => navigate('/dashboard')}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13px] font-medium text-[#4E5149] hover:bg-[#EAE3D6] cursor-pointer"
+            onClick={() => {
+              startNavigation();
+              navigate('/dashboard');
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13px] font-medium text-[#4E5149] hover:bg-[#EAE3D6] terra-pressable cursor-pointer"
           >
             <Settings size={15} /> Back to Dashboard
           </button>
@@ -224,30 +235,13 @@ export const ChangesPage: React.FC = () => {
         {/* Main Content */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-7 flex flex-col justify-between gap-6">
           {errorMsg && (
-            <div className="px-4 py-3 rounded-[12px] bg-[#FDECEB] border border-[#F4C7C3] text-[13px] text-[#9E3530] flex items-center justify-between gap-3">
-              <span>{errorMsg}</span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={loadChanges}
-                  className="px-2.5 py-1 rounded bg-white border border-[#F4C7C3] text-[12px] font-medium cursor-pointer"
-                >
-                  Retry
-                </button>
-                <button
-                  type="button"
-                  onClick={() => navigate('/dashboard')}
-                  className="px-2.5 py-1 rounded text-[12px] font-medium underline cursor-pointer"
-                >
-                  Dashboard
-                </button>
-              </div>
-            </div>
+            <ErrorState message={errorMsg} onRetry={loadChanges} />
           )}
 
           {loading ? (
-            <div className="bg-white rounded-[14px] border border-[#E6DED1] p-8 text-center text-[13px] text-[#6F7169]">
-              Loading source changes and revision timeline...
+            <div className="max-w-[820px] w-full mx-auto space-y-4">
+              <PageLoading fullScreen={false} message="Synchronizing changes..." />
+              <SkeletonCard lines={4} />
             </div>
           ) : viewMode === 'notification' ? (
             <div className="max-w-[820px] w-full mx-auto bg-white rounded-[18px] border border-[#E6DED1] p-6 sm:p-7 shadow-(--shadow-modal) space-y-5">

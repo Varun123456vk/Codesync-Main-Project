@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLoading } from '../context/LoadingContext';
 import { projectsApi, teamApi } from '../services/api';
 import type {
   ActivityEventItem,
@@ -40,6 +41,13 @@ import {
   StatisticsCard,
   StatusBadge,
 } from '../components/common/TerraUI';
+import {
+  ButtonLoader,
+  ErrorState,
+  InlineLoader,
+  SkeletonAvatar,
+  SkeletonTable,
+} from '../components/common/LoadingStates';
 
 function formatShortDate(iso?: string | null): string {
   if (!iso) return '—';
@@ -72,6 +80,7 @@ function formatEventTime(iso?: string | null): string {
 
 export const TeamWorkspacePage: React.FC = () => {
   const { user } = useAuth();
+  const { finishNavigation } = useLoading();
   const navigate = useNavigate();
 
   const [members, setMembers] = useState<TeamMemberAggregate[]>([]);
@@ -148,6 +157,7 @@ export const TeamWorkspacePage: React.FC = () => {
       setErrorMsg(err?.response?.data?.detail || 'Failed to load workspace members and invitations.');
     } finally {
       setLoading(false);
+      finishNavigation();
     }
   };
 
@@ -575,25 +585,11 @@ export const TeamWorkspacePage: React.FC = () => {
 
       {/* Error Banner */}
       {errorMsg && (
-        <div className="mt-4 px-4 py-2.5 rounded-[12px] bg-[#FDECEB] border border-[#F4C7C3] text-[13px] text-[#9E3530] flex items-center justify-between gap-3">
-          <span>{errorMsg}</span>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={loadAll}
-              className="px-2.5 py-1 rounded bg-white border border-[#F4C7C3] text-[12px] font-medium cursor-pointer"
-            >
-              Retry
-            </button>
-            <button
-              type="button"
-              onClick={() => setErrorMsg(null)}
-              className="text-[12px] underline cursor-pointer"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
+        <ErrorState
+          message={errorMsg}
+          onRetry={loadAll}
+          className="mt-4"
+        />
       )}
 
       {/* Statistics Row */}
@@ -628,7 +624,10 @@ export const TeamWorkspacePage: React.FC = () => {
       <div className="mt-6 grid grid-cols-1 xl:grid-cols-[1fr_320px] gap-6 items-start">
         <div className="space-y-6">
           {/* Team Directory */}
-          <section className="bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card)">
+          <section
+            aria-busy={loading || undefined}
+            className="bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card)"
+          >
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div className="flex items-center gap-2.5">
                 <h2 className="font-serif-editorial text-[20px] font-semibold text-[#242821]">
@@ -670,6 +669,9 @@ export const TeamWorkspacePage: React.FC = () => {
               </select>
             </div>
 
+            {loading ? (
+              <SkeletonTable rows={4} columns={5} />
+            ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
@@ -683,13 +685,7 @@ export const TeamWorkspacePage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F0ECE4] text-[13px]">
-                  {loading ? (
-                    <tr>
-                      <td colSpan={6} className="py-6 text-center text-[#6F7169]">
-                        Loading team directory...
-                      </td>
-                    </tr>
-                  ) : filteredMembers.length === 0 ? (
+                  {filteredMembers.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="py-6 text-center text-[#6F7169]">
                         No team members match your current filter.
@@ -829,10 +825,14 @@ export const TeamWorkspacePage: React.FC = () => {
                 </tbody>
               </table>
             </div>
+            )}
           </section>
 
           {/* Pending & Accepted Invitations */}
-          <section className="bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card) space-y-6">
+          <section
+            aria-busy={loading || undefined}
+            className="bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card) space-y-6"
+          >
             <div>
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-2.5">
@@ -854,7 +854,9 @@ export const TeamWorkspacePage: React.FC = () => {
                 )}
               </div>
 
-              {pendingInvitations.length === 0 ? (
+              {loading ? (
+                <SkeletonTable rows={3} columns={5} />
+              ) : pendingInvitations.length === 0 ? (
                 <div className="py-5 text-center text-[13px] text-[#6F7169]">
                   No pending invitations.
                 </div>
@@ -910,11 +912,18 @@ export const TeamWorkspacePage: React.FC = () => {
                               <button
                                 type="button"
                                 disabled={resendingId === inv.id}
+                                aria-busy={resendingId === inv.id || undefined}
                                 onClick={() => handleResend(inv)}
-                                className="inline-flex items-center gap-1 text-[12px] font-medium text-[#4A7C59] hover:underline disabled:opacity-50 cursor-pointer"
+                                className="inline-flex items-center gap-1 text-[12px] font-medium text-[#4A7C59] hover:underline disabled:opacity-50 cursor-pointer terra-pressable"
                               >
-                                <RefreshCw size={12} />{' '}
-                                {resendingId === inv.id ? 'Sending...' : 'Resend'}
+                                <ButtonLoader
+                                  loading={resendingId === inv.id}
+                                  loadingText="Sending..."
+                                  icon={<RefreshCw size={12} />}
+                                  spinnerSize={12}
+                                >
+                                  Resend
+                                </ButtonLoader>
                               </button>
                               <button
                                 type="button"
@@ -1218,7 +1227,13 @@ export const TeamWorkspacePage: React.FC = () => {
                 </button>
               )}
             </div>
-            {activityEvents.length === 0 ? (
+            {loading && activityEvents.length === 0 ? (
+              <div className="space-y-3" aria-busy="true">
+                {[1, 2, 3].map((n) => (
+                  <SkeletonAvatar key={n} />
+                ))}
+              </div>
+            ) : activityEvents.length === 0 ? (
               <div className="py-5 text-center text-[12.5px] text-[#6F7169]">
                 No team activity yet. Activity will appear here when members start collaborating.
               </div>
@@ -1291,8 +1306,8 @@ export const TeamWorkspacePage: React.FC = () => {
             >
               Cancel
             </SecondaryButton>
-            <PrimaryButton type="submit" disabled={roleBusy}>
-              {roleBusy ? 'Saving...' : 'Save Role'}
+            <PrimaryButton type="submit" loading={roleBusy} loadingText="Saving role...">
+              Save Role
             </PrimaryButton>
           </div>
         </form>
@@ -1378,8 +1393,11 @@ export const TeamWorkspacePage: React.FC = () => {
       >
         <div className="p-6 max-h-[65vh] overflow-y-auto space-y-3">
           {fullActivityLoading ? (
-            <div className="py-6 text-center text-[13px] text-[#6F7169]">
-              Loading full activity history...
+            <div className="space-y-3 py-2" aria-busy="true">
+              <InlineLoader text="Loading full activity history..." />
+              {[1, 2, 3, 4].map((n) => (
+                <SkeletonAvatar key={n} />
+              ))}
             </div>
           ) : fullActivity.length === 0 ? (
             <div className="py-6 text-center text-[13px] text-[#6F7169]">

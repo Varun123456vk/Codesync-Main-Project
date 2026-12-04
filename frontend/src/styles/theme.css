@@ -99,3 +99,54 @@ body {
 .ide-dark-scroll::-webkit-scrollbar-thumb:hover {
   background: #3d5146;
 }
+
+/* Global Terra Loading, Interaction Feedback & Reduced Motion */
+@keyframes terra-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.terra-skeleton {
+  background: linear-gradient(90deg, #ede6da 25%, #f5f1ea 50%, #ede6da 75%);
+  background-size: 200% 100%;
+  animation: terra-shimmer 1.6s ease-in-out infinite;
+}
+
+.terra-pressable {
+  transition: transform 120ms ease, background-color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+}
+
+.terra-pressable:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--terra-green-primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terra-skeleton {
+    animation: none !important;
+    background: #ede6da;
+  }
+  .animate-spin,
+  .animate-pulse,
+  .animate-bounce {
+    animation: none !important;
+  }
+  .terra-pressable:active:not(:disabled) {
+    transform: none !important;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Search, X } from 'lucide-react';
+import { ButtonLoader } from './LoadingStates';
 
 const AVATAR_COLORS = [
   'bg-[#356348] text-white',
@@ -112,24 +113,38 @@ export const StatusBadge: React.FC<{
 };
 
 export const PrimaryButton: React.FC<
-  React.ButtonHTMLAttributes<HTMLButtonElement>
-> = ({ children, className = '', ...props }) => (
+  React.ButtonHTMLAttributes<HTMLButtonElement> & {
+    loading?: boolean;
+    loadingText?: string;
+  }
+> = ({ children, className = '', loading = false, loadingText, disabled, ...props }) => (
   <button
     {...props}
-    className={`inline-flex items-center justify-center gap-2 px-4 py-2 rounded-[10px] text-[13px] font-medium bg-[#4A7C59] text-white hover:bg-[#3D684A] disabled:opacity-55 disabled:cursor-not-allowed transition-colors cursor-pointer ${className}`}
+    disabled={disabled || loading}
+    aria-busy={loading || undefined}
+    className={`inline-flex items-center justify-center gap-2 px-4 py-2 rounded-[10px] text-[13px] font-medium bg-[#4A7C59] text-white hover:bg-[#3D684A] disabled:opacity-55 disabled:cursor-not-allowed terra-pressable cursor-pointer ${className}`}
   >
-    {children}
+    <ButtonLoader loading={loading} loadingText={loadingText || 'Processing...'}>
+      {children}
+    </ButtonLoader>
   </button>
 );
 
 export const SecondaryButton: React.FC<
-  React.ButtonHTMLAttributes<HTMLButtonElement>
-> = ({ children, className = '', ...props }) => (
+  React.ButtonHTMLAttributes<HTMLButtonElement> & {
+    loading?: boolean;
+    loadingText?: string;
+  }
+> = ({ children, className = '', loading = false, loadingText, disabled, ...props }) => (
   <button
     {...props}
-    className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-[10px] text-[13px] font-medium bg-white text-[#242821] border border-[#E6DED1] hover:bg-[#F5F1EA] disabled:opacity-55 disabled:cursor-not-allowed transition-colors cursor-pointer ${className}`}
+    disabled={disabled || loading}
+    aria-busy={loading || undefined}
+    className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-[10px] text-[13px] font-medium bg-white text-[#242821] border border-[#E6DED1] hover:bg-[#F5F1EA] disabled:opacity-55 disabled:cursor-not-allowed terra-pressable cursor-pointer ${className}`}
   >
-    {children}
+    <ButtonLoader loading={loading} loadingText={loadingText || 'Loading...'}>
+      {children}
+    </ButtonLoader>
   </button>
 );
 

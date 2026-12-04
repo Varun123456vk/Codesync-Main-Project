@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLoading } from '../context/LoadingContext';
 import {
   WS_BASE_URL,
   debugApi,
@@ -57,6 +58,11 @@ import {
   SecondaryButton,
   StatusBadge,
 } from '../components/common/TerraUI';
+import {
+  ButtonLoader,
+  EditorLoading,
+  ErrorState,
+} from '../components/common/LoadingStates';
 import { ProjectExplorer } from '../components/ide/ProjectExplorer';
 import { CollaborativeCodeEditor } from '../components/ide/CollaborativeCodeEditor';
 import { VariablesPanel } from '../components/ide/VariablesPanel';
@@ -74,6 +80,7 @@ interface PresenceUser {
 export const IdePage: React.FC = () => {
   const { projectId = '' } = useParams<{ projectId: string }>();
   const { user } = useAuth();
+  const { startNavigation, finishNavigation } = useLoading();
   const navigate = useNavigate();
 
   const [project, setProject] = useState<Project | null>(null);
@@ -121,6 +128,10 @@ export const IdePage: React.FC = () => {
   const [runStatus, setRunStatus] = useState<RunStatus | null>(null);
   const [running, setRunning] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [startingDebug, setStartingDebug] = useState(false);
+  const [switchingFile, setSwitchingFile] = useState<string | null>(null);
+  const switchTimerRef = useRef<number | null>(null);
+  const debugStartTimerRef = useRef<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -191,10 +202,11 @@ export const IdePage: React.FC = () => {
       }
     } catch (err: any) {
       setWorkspaceError(
-        err?.response?.data?.detail || 'Unable to load project workspace. Please check your connection and try again.'
+        err?.response?.data?.detail || 'Unable to load file. Please check your connection and try again.'
       );
     } finally {
       setWorkspaceLoading(false);
+      finishNavigation();
     }
   };
 
@@ -341,6 +353,11 @@ export const IdePage: React.FC = () => {
               );
             }
             if (msg.type === 'debug-started' || msg.type === 'debug-session-restarted' || msg.active) {
+              setStartingDebug(false);
+              if (debugStartTimerRef.current) {
+                window.clearTimeout(debugStartTimerRef.current);
+                debugStartTimerRef.current = null;
+              }
               setRightTab('debugger');
               setBottomTab('debug');
             }
@@ -482,6 +499,11 @@ export const IdePage: React.FC = () => {
             };
             setCdpConsoleLogs((prev) => [...prev.slice(-300), entry]);
           } else if (msg.type === 'debug-error') {
+            setStartingDebug(false);
+            if (debugStartTimerRef.current) {
+              window.clearTimeout(debugStartTimerRef.current);
+              debugStartTimerRef.current = null;
+            }
             setRestartingDebug(false);
             setRefreshingView(false);
             const errText = String(msg.message || 'Debugger error');
@@ -534,7 +556,23 @@ export const IdePage: React.FC = () => {
     [openTabIds, files]
   );
 
+  useEffect(() => {
+    return () => {
+      if (switchTimerRef.current) window.clearTimeout(switchTimerRef.current);
+      if (debugStartTimerRef.current) window.clearTimeout(debugStartTimerRef.current);
+    };
+  }, []);
+
   const handleSelectFile = (file: ProjectFile) => {
+    if (file.id !== activeFileId) {
+      const name = file.path.split('/').pop() || file.path;
+      setSwitchingFile(name);
+      if (switchTimerRef.current) window.clearTimeout(switchTimerRef.current);
+      switchTimerRef.current = window.setTimeout(() => {
+        setSwitchingFile(null);
+        switchTimerRef.current = null;
+      }, 180);
+    }
     setActiveFileId(file.id);
     if (!openTabIds.includes(file.id)) {
       setOpenTabIds((prev) => [...prev, file.id]);
@@ -900,6 +938,7 @@ export const IdePage: React.FC = () => {
         if (dirtyFileIds.has(activeFile.id)) {
           await handleSaveFile();
         }
+        startNavigation();
         navigate(`/projects/${projectId}/debug`);
       } else {
         setToast('CDP debugging supports JavaScript (.js, .mjs, .cjs) files; Python (.py) opens the Python Debugger.');
@@ -907,6 +946,18 @@ export const IdePage: React.FC = () => {
       }
       return;
     }
+    const ws = projectWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setToast('Unable to start debugging.');
+      setTimeout(() => setToast(null), 2800);
+      return;
+    }
+    setStartingDebug(true);
+    if (debugStartTimerRef.current) window.clearTimeout(debugStartTimerRef.current);
+    debugStartTimerRef.current = window.setTimeout(() => {
+      setStartingDebug(false);
+      debugStartTimerRef.current = null;
+    }, 8000);
     if (dirtyFileIds.has(activeFile.id)) {
       await handleSaveFile();
     }
@@ -1204,21 +1255,30 @@ export const IdePage: React.FC = () => {
           <SecondaryButton
             type="button"
             onClick={handleSaveFile}
-            disabled={saving || !activeFile}
+            loading={saving}
+            loadingText="Saving..."
+            disabled={!activeFile}
             className="!px-2.5 !py-1.5 !text-[12px]"
           >
             <Save size={13} />
-            <span>{saving ? 'Saving...' : 'Save'}</span>
+            <span>Save</span>
           </SecondaryButton>
 
           <SecondaryButton
             type="button"
             onClick={handleRunCode}
             disabled={running || !activeFile || project?.user_role === 'viewer'}
+            aria-busy={running || undefined}
             className="!px-3 !py-1.5 !text-[12px]"
           >
-            <Play size={13} className="text-[#4A7C59]" />
-            <span>{running ? 'Running...' : 'Run'}</span>
+            <ButtonLoader
+              loading={running}
+              loadingText={runStatus === 'running' ? 'Running...' : 'Starting...'}
+              icon={<Play size={13} className="text-[#4A7C59]" />}
+              spinnerSize={13}
+            >
+              Run
+            </ButtonLoader>
           </SecondaryButton>
 
           {running && activeRun && (
@@ -1235,6 +1295,8 @@ export const IdePage: React.FC = () => {
           <PrimaryButton
             type="button"
             onClick={handleStartCdpDebug}
+            loading={startingDebug}
+            loadingText="Initializing..."
             disabled={cdpSession.active || isViewer || !activeFile}
             title={isJsFile ? 'Start Node.js CDP Debugging in Docker' : 'Open Python Debugger'}
             className="!px-3 !py-1.5 !text-[12px]"
@@ -1373,33 +1435,20 @@ export const IdePage: React.FC = () => {
 
       {/* Workspace Loading / Error Banner */}
       {workspaceError && (
-        <div className="px-4 py-3 bg-[#FDECEB] border-b border-[#F4C7C3] text-[12.5px] text-[#9E3530] flex items-center justify-between gap-3 shrink-0">
-          <span>{workspaceError}</span>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={loadWorkspace}
-              className="px-2.5 py-1 rounded bg-white border border-[#F4C7C3] font-medium cursor-pointer"
-            >
-              Retry
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/dashboard')}
-              className="underline cursor-pointer"
-            >
-              Dashboard
-            </button>
-          </div>
-        </div>
+        <ErrorState
+          message={workspaceError}
+          onRetry={loadWorkspace}
+          className="mx-3 mt-2 shrink-0"
+        />
       )}
 
       {/* Main 3-Pane IDE Body */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {workspaceLoading && files.length === 0 && (
-          <div className="absolute inset-0 z-30 bg-[#FAF6F0]/85 flex items-center justify-center text-[13px] text-[#4E5149]">
-            Loading project workspace and collaborative documents...
-          </div>
+          <EditorLoading
+            message="Loading project workspace..."
+            dark={editorTheme === 'terra-dark'}
+          />
         )}
         {/* Left Explorer */}
         <div
@@ -1415,6 +1464,7 @@ export const IdePage: React.FC = () => {
             activeFileId={activeFile?.id || null}
             dirtyFileIds={dirtyFileIds}
             collaboratorFiles={collaboratorFilesMap}
+            loading={workspaceLoading}
             onSelectFile={(f) => {
               handleSelectFile(f);
               setMobileExplorerOpen(false);
@@ -1530,7 +1580,13 @@ export const IdePage: React.FC = () => {
             )}
 
           {/* Monaco Collaborative Editor */}
-          <div className="flex-1 min-h-0">
+          <div className="flex-1 min-h-0 relative">
+            {switchingFile && !workspaceLoading && (
+              <EditorLoading
+                message={`Opening ${switchingFile}...`}
+                dark={editorTheme === 'terra-dark'}
+              />
+            )}
             {activeFile ? (
               <CollaborativeCodeEditor
                 projectId={projectId}

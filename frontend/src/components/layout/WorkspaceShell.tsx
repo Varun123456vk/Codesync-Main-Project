@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useLoading } from '../../context/LoadingContext';
 import {
   WS_BASE_URL,
   authApi,
@@ -26,6 +27,7 @@ import {
 } from '../../services/api';
 import type { WorkspaceNotification } from '../../types';
 import { CodeSyncLogo } from '../common/CodeSyncLogo';
+import { ErrorState, InlineLoader } from '../common/LoadingStates';
 import { Avatar, SearchInput, StatusBadge } from '../common/TerraUI';
 
 interface WorkspaceShellProps {
@@ -56,6 +58,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   children,
 }) => {
   const { user, isAuthenticated, logout } = useAuth();
+  const { startNavigation, isNavigating } = useLoading();
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -231,16 +234,21 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     key: 'dashboard' | 'mine' | 'shared' | 'recent' | 'team' | 'settings'
   ) => {
     setMobileMenuOpen(false);
+    if (isNavigating) return;
     if (key === 'team') {
+      if (location.pathname !== '/workspace/team') startNavigation();
       navigate('/workspace/team');
       return;
     }
     if (key === 'settings') {
+      if (location.pathname !== '/settings') startNavigation();
       navigate('/settings');
       return;
     }
     const targetUrl = key === 'dashboard' ? '/dashboard' : `/dashboard?filter=${key}`;
-    if (location.pathname !== '/dashboard' || location.search !== (key === 'dashboard' ? '' : `?filter=${key}`)) {
+    const currentUrl = `${location.pathname}${location.search}`;
+    if (currentUrl !== targetUrl) {
+      startNavigation();
       navigate(targetUrl);
     }
     if (location.pathname === '/dashboard' && onSelectFilter) {
@@ -274,15 +282,17 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             <CodeSyncLogo size={34} subtitle="DEVELOPER WORKSPACE" />
           </Link>
         </div>
-        <nav className="space-y-1">
+        <nav aria-label="Workspace navigation" className="space-y-1">
           {navItems.map((item) => {
             const isActive = resolvedNav === item.key;
             return (
               <button
                 key={item.key}
                 type="button"
+                aria-current={isActive ? 'page' : undefined}
+                disabled={isNavigating && !isActive}
                 onClick={() => handleNavClick(item.key)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[10px] text-[13.5px] font-medium transition-colors cursor-pointer ${
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[10px] text-[13.5px] font-medium terra-pressable cursor-pointer disabled:opacity-70 ${
                   isActive
                     ? 'bg-[#73A382] text-white shadow-xs'
                     : 'text-[#4E5149] hover:bg-[#EAE3D6] hover:text-[#242821]'
@@ -450,21 +460,16 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   </div>
 
                   {notifError && (
-                    <div className="mb-2 p-2.5 rounded-lg bg-[#FDECEB] border border-[#F4C7C3] text-[11.5px] text-[#9E3530] flex items-center justify-between">
-                      <span>{notifError}</span>
-                      <button
-                        type="button"
-                        onClick={() => void fetchNotifications()}
-                        className="underline font-medium cursor-pointer ml-2"
-                      >
-                        Retry
-                      </button>
-                    </div>
+                    <ErrorState
+                      message={notifError}
+                      onRetry={() => void fetchNotifications()}
+                      className="mb-2 !p-2.5 !text-[11.5px]"
+                    />
                   )}
 
                   {notifLoading && notifs.length === 0 ? (
-                    <div className="py-6 text-center text-[12px] text-[#6F7169]">
-                      Loading notifications...
+                    <div className="py-6 text-center">
+                      <InlineLoader text="Loading notifications..." />
                     </div>
                   ) : notifs.length === 0 ? (
                     <div className="py-6 text-center text-[12px] text-[#6F7169]">

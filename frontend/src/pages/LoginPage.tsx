@@ -22,6 +22,7 @@ import { isSupabaseConfigured } from '../lib/supabase';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
 import { GitHubIcon } from '../components/common/GitHubIcon';
 import { GitHubConnectModal } from '../components/github/GitHubConnectModal';
+import { ButtonLoader } from '../components/common/LoadingStates';
 import { Modal, PrimaryButton, SecondaryButton } from '../components/common/TerraUI';
 
 export const LoginPage: React.FC = () => {
@@ -353,11 +354,14 @@ export const LoginPage: React.FC = () => {
 
                 <button
                   type="submit"
-                  disabled={loading}
-                  className="w-full py-2.5 px-4 rounded-[10px] bg-[#4A7C59] hover:bg-[#3D684A] text-white font-medium text-[13.5px] flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
+                  disabled={loading || googleLoading || githubLoading}
+                  aria-busy={loading || undefined}
+                  className="w-full py-2.5 px-4 rounded-[10px] bg-[#4A7C59] hover:bg-[#3D684A] text-white font-medium text-[13.5px] flex items-center justify-center gap-2 terra-pressable disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  <span>{loading ? 'Signing In...' : 'Sign In'}</span>
-                  <ArrowRight size={15} />
+                  <ButtonLoader loading={loading} loadingText="Signing in...">
+                    <span>Sign In</span>
+                    <ArrowRight size={15} />
+                  </ButtonLoader>
                 </button>
               </form>
 
@@ -373,27 +377,33 @@ export const LoginPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleOpenGitHubModal}
-                  disabled={githubLoading}
-                  className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
+                  disabled={loading || githubLoading || googleLoading}
+                  aria-busy={githubLoading || undefined}
+                  className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 terra-pressable disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  <GitHubIcon size={16} />
-                  <span>
-                    {githubLoading
-                      ? 'Redirecting to GitHub...'
-                      : 'Continue with GitHub'}
-                  </span>
+                  <ButtonLoader
+                    loading={githubLoading}
+                    loadingText="Redirecting to GitHub..."
+                    icon={<GitHubIcon size={16} />}
+                  >
+                    <span>Continue with GitHub</span>
+                  </ButtonLoader>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleGoogleLogin}
-                  disabled={googleLoading}
-                  className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
+                  disabled={loading || googleLoading || githubLoading}
+                  aria-busy={googleLoading || undefined}
+                  className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 terra-pressable disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  <span className="font-bold text-[#4285F4]">G</span>
-                  <span>
-                    {googleLoading ? 'Redirecting to Google...' : 'Continue with Google'}
-                  </span>
+                  <ButtonLoader
+                    loading={googleLoading}
+                    loadingText="Redirecting to Google..."
+                    icon={<span className="font-bold text-[#4285F4]">G</span>}
+                  >
+                    <span>Continue with Google</span>
+                  </ButtonLoader>
                 </button>
               </div>
 
@@ -401,7 +411,7 @@ export const LoginPage: React.FC = () => {
                 Don&apos;t have an organization workspace?{' '}
                 <Link
                   to={buildAuthRouteWithRedirect('/register', location.search)}
-                  className="font-semibold text-[#4A7C59] hover:underline"
+                  className="font-semibold text-[#4A7C59] hover:underline terra-pressable inline-block"
                 >
                   Create account
                 </Link>
@@ -471,8 +481,12 @@ export const LoginPage: React.FC = () => {
             <SecondaryButton type="button" onClick={() => setForgotOpen(false)}>
               Close
             </SecondaryButton>
-            <PrimaryButton type="submit" disabled={resetBusy}>
-              {resetBusy ? 'Sending...' : 'Send Reset Link'}
+            <PrimaryButton
+              type="submit"
+              loading={resetBusy}
+              loadingText="Sending reset link..."
+            >
+              Send Reset Link
             </PrimaryButton>
           </div>
         </form>

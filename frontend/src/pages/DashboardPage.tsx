@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLoading } from '../context/LoadingContext';
 import { githubApi, projectsApi, teamApi } from '../services/api';
 import { isSupabaseConfigured } from '../lib/supabase';
 import type {
@@ -54,6 +55,12 @@ import {
   StatisticsCard,
   StatusBadge,
 } from '../components/common/TerraUI';
+import {
+  EmptyState,
+  ErrorState,
+  SkeletonAvatar,
+  SkeletonCard,
+} from '../components/common/LoadingStates';
 import { CreateProjectModal } from '../components/projects/CreateProjectModal';
 
 function renderProjectIcon(iconKey: string) {
@@ -98,6 +105,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
     clearGitHubProviderToken,
     signInWithGitHub,
   } = useAuth();
+  const { isNavigating, startNavigation, finishNavigation } = useLoading();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -199,6 +207,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
       );
     } finally {
       setLoading(false);
+      finishNavigation();
     }
   };
 
@@ -357,7 +366,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
     } catch (err: any) {
       setGhFeedback({
         type: 'error',
-        text: err?.message || 'Unable to start GitHub OAuth sign-in.',
+        text: err?.message || 'Unable to connect to GitHub.',
       });
       setGhConnecting(false);
       setGhModalOpen(false);
@@ -545,7 +554,27 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
       </section>
 
       {/* Statistics Cards */}
-      <section className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+      <section
+        aria-busy={loading || undefined}
+        className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4"
+      >
+        {loading && projects.length === 0 ? (
+          [1, 2, 3, 4, 5].map((n) => (
+            <div
+              key={n}
+              aria-hidden="true"
+              className="rounded-[14px] bg-white border border-[#E6DED1] p-4 shadow-(--shadow-card) space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <div className="h-3 w-24 rounded terra-skeleton" />
+                <div className="w-7 h-7 rounded-[8px] terra-skeleton" />
+              </div>
+              <div className="h-7 w-14 rounded terra-skeleton" />
+              <div className="h-2.5 w-28 rounded terra-skeleton" />
+            </div>
+          ))
+        ) : (
+          <>
         <StatisticsCard
           label="TOTAL PROJECTS"
           value={String(projects.length).padStart(2, '0')}
@@ -602,12 +631,16 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
           icon={<GitHubIcon size={17} />}
           progressPercent={ghConnection.connected && ghRepos.length ? 100 : 0}
         />
+          </>
+        )}
       </section>
 
       {projectsError && (
-        <div className="mt-4 p-3.5 rounded-[12px] bg-[#FDECEB] border border-[#F4C7C3] text-[13px] text-[#B33A34]">
-          {projectsError}
-        </div>
+        <ErrorState
+          message={projectsError}
+          onRetry={() => void loadData()}
+          className="mt-4"
+        />
       )}
 
       {/* Main Grid + Right Sidebar */}
@@ -775,52 +808,49 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
 
           {/* Project Cards */}
           {loading ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div
+              role="status"
+              aria-label="Loading projects"
+              aria-busy="true"
+              className="grid grid-cols-1 md:grid-cols-2 gap-4"
+            >
               {[1, 2, 3, 4].map((i) => (
-                <div
-                  key={i}
-                  className="h-44 rounded-[14px] bg-white border border-[#E6DED1] p-5 animate-pulse"
-                />
+                <SkeletonCard key={i} lines={2} />
               ))}
             </div>
           ) : projects.length === 0 ? (
-            <div className="rounded-[16px] bg-white border border-[#E6DED1] p-10 text-center shadow-(--shadow-card)">
-              <div className="mx-auto w-14 h-14 rounded-2xl bg-[#E8F3EB] text-[#4A7C59] flex items-center justify-center mb-4">
-                <FolderCode size={26} />
-              </div>
-              <h2 className="font-serif-editorial text-[24px] font-semibold text-[#242821]">
-                No projects yet
-              </h2>
-              <p className="mt-2 text-[13.5px] text-[#6F7169] max-w-[480px] mx-auto leading-relaxed">
-                Your workspace is ready. Create your first project or connect
-                your GitHub account to explore your repositories.
-              </p>
-              <div className="mt-5 flex items-center justify-center gap-3 flex-wrap">
-                <PrimaryButton
-                  type="button"
-                  onClick={() => setCreateOpen(true)}
-                >
-                  <Plus size={15} /> Create New Project
-                </PrimaryButton>
-                <SecondaryButton
-                  type="button"
-                  onClick={() => {
-                    if (ghConnection.connected) {
-                      document
-                        .getElementById('github-repositories-section')
-                        ?.scrollIntoView({ behavior: 'smooth' });
-                    } else {
-                      handleOpenGitHubConnect();
-                    }
-                  }}
-                >
-                  <GitHubIcon size={15} />{' '}
-                  {ghConnection.connected
-                    ? 'Explore GitHub Repositories'
-                    : 'Connect GitHub'}
-                </SecondaryButton>
-              </div>
-            </div>
+            <EmptyState
+              icon={<FolderCode size={24} />}
+              title="No projects yet"
+              description="Your workspace is ready. Create your first project or connect your GitHub account to explore your repositories."
+              action={
+                <>
+                  <PrimaryButton
+                    type="button"
+                    onClick={() => setCreateOpen(true)}
+                  >
+                    <Plus size={15} /> Create New Project
+                  </PrimaryButton>
+                  <SecondaryButton
+                    type="button"
+                    onClick={() => {
+                      if (ghConnection.connected) {
+                        document
+                          .getElementById('github-repositories-section')
+                          ?.scrollIntoView({ behavior: 'smooth' });
+                      } else {
+                        handleOpenGitHubConnect();
+                      }
+                    }}
+                  >
+                    <GitHubIcon size={15} />{' '}
+                    {ghConnection.connected
+                      ? 'Explore GitHub Repositories'
+                      : 'Connect GitHub'}
+                  </SecondaryButton>
+                </>
+              }
+            />
           ) : filteredProjects.length === 0 ? (
             <div className="rounded-[14px] bg-white border border-[#E6DED1] p-10 text-center">
               <div className="text-[15px] font-semibold text-[#242821]">
@@ -858,8 +888,12 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
               {filteredProjects.map((project) => (
                 <div
                   key={project.id}
-                  onClick={() => navigate(`/projects/${project.id}/ide`)}
-                  className="relative group bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card) hover:border-[#78A886] transition-all cursor-pointer flex flex-col justify-between"
+                  onClick={() => {
+                    if (isNavigating) return;
+                    startNavigation();
+                    navigate(`/projects/${project.id}/ide`);
+                  }}
+                  className="relative group bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card) hover:border-[#78A886] transition-all cursor-pointer terra-pressable flex flex-col justify-between"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-3">
@@ -1087,15 +1121,22 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
               </div>
               <button
                 type="button"
-                onClick={() => navigate('/workspace/team')}
-                className="text-[12px] font-medium text-[#4A7C59] hover:underline cursor-pointer"
+                disabled={isNavigating}
+                onClick={() => {
+                  if (isNavigating) return;
+                  startNavigation();
+                  navigate('/workspace/team');
+                }}
+                className="text-[12px] font-medium text-[#4A7C59] hover:underline cursor-pointer terra-pressable disabled:opacity-60"
               >
                 View Team
               </button>
             </div>
 
-            <div className="space-y-3.5">
-              {activityEvents.length === 0 ? (
+            <div className="space-y-3.5" aria-busy={loading || undefined}>
+              {loading && activityEvents.length === 0 ? (
+                [1, 2, 3].map((n) => <SkeletonAvatar key={n} />)
+              ) : activityEvents.length === 0 ? (
                 <div className="text-[12.5px] text-[#6F7169] py-4 text-center">
                   No team activity yet. Activity will appear here when members start collaborating.
                 </div>
@@ -1103,8 +1144,12 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                 activityEvents.map((item) => (
                   <div
                     key={item.id}
-                    onClick={() => navigate(`/projects/${item.project_id}/ide`)}
-                    className="flex items-start gap-2.5 cursor-pointer hover:bg-[#FAF6F0] p-1.5 -mx-1.5 rounded-lg transition-colors"
+                    onClick={() => {
+                      if (isNavigating) return;
+                      startNavigation();
+                      navigate(`/projects/${item.project_id}/ide`);
+                    }}
+                    className="flex items-start gap-2.5 cursor-pointer hover:bg-[#FAF6F0] p-1.5 -mx-1.5 rounded-lg transition-colors terra-pressable"
                   >
                     <Avatar name={item.actor_name} size="xs" />
                     <div className="min-w-0">

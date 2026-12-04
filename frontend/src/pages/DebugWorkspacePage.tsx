@@ -18,6 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLoading } from '../context/LoadingContext';
 import {
   WS_BASE_URL,
   debugApi,
@@ -33,6 +34,11 @@ import type {
 } from '../types';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
 import {
+  ErrorState,
+  InlineLoader,
+  PageLoading,
+} from '../components/common/LoadingStates';
+import {
   Avatar,
   PrimaryButton,
   SecondaryButton,
@@ -44,6 +50,7 @@ import { CollaborativeCodeEditor } from '../components/ide/CollaborativeCodeEdit
 export const DebugWorkspacePage: React.FC = () => {
   const { projectId = '' } = useParams<{ projectId: string }>();
   const { user } = useAuth();
+  const { startNavigation, finishNavigation } = useLoading();
   const navigate = useNavigate();
 
   const [project, setProject] = useState<Project | null>(null);
@@ -60,11 +67,13 @@ export const DebugWorkspacePage: React.FC = () => {
   const [newWatch, setNewWatch] = useState('');
   const [evalInput, setEvalInput] = useState('');
   const [busyAction, setBusyAction] = useState(false);
+  const [pageLoading, setPageLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const displayName = user?.name || user?.username || 'Developer';
 
   const loadDebugWorkspace = async () => {
+    setPageLoading(true);
     try {
       const [proj, fileList, sessions] = await Promise.all([
         projectsApi.get(projectId),
@@ -92,6 +101,7 @@ export const DebugWorkspacePage: React.FC = () => {
         setRevCheck(chk);
       } else {
         const pyFile =
+          fileList.find((f) => f.path.endsWith('app.py')) ||
           fileList.find((f) => f.path.endsWith('main.py')) ||
           fileList.find((f) => f.path.endsWith('.py')) ||
           fileList[0];
@@ -99,6 +109,9 @@ export const DebugWorkspacePage: React.FC = () => {
       }
     } catch {
       navigate('/dashboard');
+    } finally {
+      setPageLoading(false);
+      finishNavigation();
     }
   };
 
@@ -170,7 +183,7 @@ export const DebugWorkspacePage: React.FC = () => {
       const chk = await debugApi.revisionStatus(started.id);
       setRevCheck(chk);
     } catch (err: any) {
-      setErrorMsg(err?.response?.data?.detail || 'Failed to start debug session.');
+      setErrorMsg(err?.response?.data?.detail || 'Unable to start debugging.');
     } finally {
       setBusyAction(false);
     }
@@ -257,7 +270,10 @@ export const DebugWorkspacePage: React.FC = () => {
 
           <PrimaryButton
             type="button"
-            onClick={() => navigate(`/projects/${projectId}/ide`)}
+            onClick={() => {
+              startNavigation();
+              navigate(`/projects/${projectId}/ide`);
+            }}
             className="!px-3.5 !py-1.5 !text-[12px]"
           >
             <Code2 size={13} />
@@ -281,10 +297,11 @@ export const DebugWorkspacePage: React.FC = () => {
               type="button"
               onClick={handleStartDebug}
               disabled={busyAction || !activeFile}
+              aria-busy={busyAction || undefined}
               title="Start Debugging"
-              className="px-2.5 py-1 rounded-md text-[12px] font-medium bg-[#4A7C59] text-white hover:bg-[#3D684A] disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1 rounded-md text-[12px] font-medium bg-[#4A7C59] text-white hover:bg-[#3D684A] disabled:opacity-50 inline-flex items-center gap-1 terra-pressable cursor-pointer"
             >
-              <Bug size={13} /> Start
+              <Bug size={13} /> {busyAction ? 'Initializing...' : 'Start'}
             </button>
             <button
               type="button"
@@ -375,16 +392,11 @@ export const DebugWorkspacePage: React.FC = () => {
       </div>
 
       {errorMsg && (
-        <div className="px-4 py-2 bg-[#FDECEB] border-b border-[#F4C7C3] text-[12px] text-[#B33A34] flex justify-between">
-          <span>{errorMsg}</span>
-          <button
-            type="button"
-            onClick={() => setErrorMsg(null)}
-            className="text-xs cursor-pointer"
-          >
-            ✕
-          </button>
-        </div>
+        <ErrorState
+          message={errorMsg}
+          onRetry={handleStartDebug}
+          className="mx-4 mt-3 shrink-0"
+        />
       )}
 
       {/* Source Code Changed Notification Banner (when debug revision diverges) */}
@@ -428,14 +440,18 @@ export const DebugWorkspacePage: React.FC = () => {
             </SecondaryButton>
             <SecondaryButton
               type="button"
-              onClick={() => navigate(`/projects/${projectId}/changes`)}
+              onClick={() => {
+                startNavigation();
+                navigate(`/projects/${projectId}/changes`);
+              }}
               className="!text-[12px]"
             >
               View Changes
             </SecondaryButton>
             <PrimaryButton
               type="button"
-              disabled={busyAction}
+              loading={busyAction}
+              loadingText="Restarting..."
               onClick={() => runSessionAction(debugApi.restart)}
               className="!text-[12px]"
             >
@@ -447,6 +463,15 @@ export const DebugWorkspacePage: React.FC = () => {
       )}
 
       {/* Main 4-Region Debugging Workspace */}
+      {pageLoading && files.length === 0 ? (
+        <div className="flex-1 flex min-h-0 mt-2 border-t border-[#E6DED1] overflow-hidden">
+          <PageLoading
+            fullScreen={false}
+            message="Loading debugger..."
+            subtitle="Fetching source files, breakpoints, and debug state."
+          />
+        </div>
+      ) : (
       <div className="flex-1 flex min-h-0 mt-2 border-t border-[#E6DED1] overflow-hidden">
         {/* Left Narrow Debug Controls Sidebar */}
         <aside className="hidden lg:flex w-[190px] bg-[#F5F1EA] border-r border-[#E6DED1] flex-col justify-between p-3 shrink-0">
@@ -508,6 +533,7 @@ export const DebugWorkspacePage: React.FC = () => {
             activeFileId={activeFile?.id || null}
             onSelectFile={(f) => setActiveFileId(f.id)}
             readOnly
+            loading={pageLoading}
           />
         </div>
 
@@ -670,7 +696,13 @@ export const DebugWorkspacePage: React.FC = () => {
             ))}
           </div>
 
-          <div className="flex-1 overflow-y-auto p-3 space-y-4 text-[12px]">
+          <div className="flex-1 overflow-y-auto p-3 space-y-4 text-[12px]" aria-busy={busyAction || undefined}>
+            {busyAction && (
+              <InlineLoader
+                text={session ? 'Updating debug state...' : 'Initializing debugger...'}
+                className="px-2 py-1.5 rounded-[8px] bg-white border border-[#E6DED1]"
+              />
+            )}
             {(inspectorTab === 'variables' || inspectorTab === 'watch') && (
               <>
                 <div className="bg-white rounded-[12px] border border-[#E6DED1] p-3">
@@ -883,6 +915,7 @@ export const DebugWorkspacePage: React.FC = () => {
           </div>
         </aside>
       </div>
+      )}
     </div>
   );
 };

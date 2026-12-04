@@ -181,8 +181,13 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
 
           <div className="flex items-center justify-end gap-2 pt-2">
             {(deliveryStatus === 'failed' || deliveryStatus === 'not_configured') && (
-              <SecondaryButton type="button" onClick={handleRetryEmail} disabled={sending}>
-                {sending ? 'Retrying...' : 'Retry Email'}
+              <SecondaryButton
+                type="button"
+                onClick={handleRetryEmail}
+                loading={sending}
+                loadingText="Retrying..."
+              >
+                Retry Email
               </SecondaryButton>
             )}
             <SecondaryButton
@@ -285,11 +290,16 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
           </div>
 
           <div className="flex justify-end gap-2.5 pt-2">
-            <SecondaryButton type="button" onClick={onClose}>
+            <SecondaryButton type="button" onClick={onClose} disabled={sending}>
               Cancel
             </SecondaryButton>
-            <PrimaryButton type="submit" disabled={sending || !activeProject}>
-              {sending ? 'Sending...' : 'Send Invitation'}
+            <PrimaryButton
+              type="submit"
+              disabled={!activeProject}
+              loading={sending}
+              loadingText="Sending invitations..."
+            >
+              Send Invitation
             </PrimaryButton>
           </div>
         </form>

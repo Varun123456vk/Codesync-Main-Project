@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { Modal, SecondaryButton } from './TerraUI';
+import { ButtonLoader } from './LoadingStates';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -50,14 +51,17 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           <button
             type="button"
             disabled={busy}
+            aria-busy={busy || undefined}
             onClick={() => void onConfirm()}
-            className={`px-4 py-2 rounded-[10px] text-[13px] font-semibold text-white disabled:opacity-55 cursor-pointer transition-colors ${
+            className={`px-4 py-2 rounded-[10px] text-[13px] font-semibold text-white disabled:opacity-55 cursor-pointer transition-colors terra-pressable ${
               danger
                 ? 'bg-[#C84C45] hover:bg-[#B23D36]'
                 : 'bg-[#4A7C59] hover:bg-[#3B6648]'
             }`}
           >
-            {busy ? 'Applying...' : confirmLabel}
+            <ButtonLoader loading={busy} loadingText="Applying...">
+              {confirmLabel}
+            </ButtonLoader>
           </button>
         </div>
       </div>
