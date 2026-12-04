@@ -150,23 +150,16 @@ export const RegisterPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen flex flex-col justify-between bg-[#FAF6F0] text-[#242821]">
-      <div className="flex-1 flex items-center justify-center px-4 sm:px-8 py-8">
-        <div className="w-full max-w-[1180px] grid grid-cols-1 lg:grid-cols-[1.12fr_0.88fr] gap-10 lg:gap-12 items-center">
-          {/* Left Branding & Mesh Architecture Section */}
-          <div className="space-y-6">
-            <div className="flex items-center justify-between flex-wrap gap-3">
-              <div>
-                <CodeSyncLogo size={36} subtitle="MESH PROTOCOL" />
-                <p className="mt-1.5 text-[12px] text-[#6F7169] font-mono-code">
-                  CRDT Concurrency &amp; Synchronized Debugging
-                </p>
-              </div>
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-[#E6DED1] text-[11.5px] font-medium text-[#4E5149]">
-                <span className="w-2 h-2 rounded-full bg-[#4A7C59]" />
-                v1.0 Workspace Ready
-              </span>
-            </div>
+    <div className="min-h-screen w-full overflow-x-hidden flex items-center justify-center bg-[#FAF6F0] text-[#242821] px-4 sm:px-8 py-8 lg:py-10">
+      <div className="w-full max-w-[1160px] grid grid-cols-1 lg:grid-cols-[1.08fr_0.92fr] gap-10 lg:gap-12 items-center">
+        {/* Left Branding & Mesh Architecture Section */}
+        <div className="space-y-6">
+          <div>
+            <CodeSyncLogo size={36} subtitle="MESH PROTOCOL" />
+            <p className="mt-1.5 text-[12px] text-[#6F7169] font-mono-code">
+              CRDT Concurrency &amp; Synchronized Debugging
+            </p>
+          </div>
 
             <div>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] bg-[#EFEAE0] border border-[#E6DED1] text-[#5C5E56] text-[10.5px] font-semibold tracking-[0.07em] uppercase">
@@ -273,21 +266,17 @@ export const RegisterPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex items-center justify-between flex-wrap gap-2 text-[12px] text-[#6F7169]">
-              <span>Designed for developers, built for collaborative debugging.</span>
-              <span className="inline-flex items-center gap-1.5 text-[#242821] font-medium">
-                <span className="w-2 h-2 rounded-full bg-[#4A7C59]" />
-                Sync engine operational
-              </span>
-            </div>
+            <p className="text-[12px] text-[#6F7169]">
+              Designed for developers, built for collaborative debugging.
+            </p>
           </div>
 
           {/* Right Registration Card */}
-          <div className="flex flex-col items-center">
-            <div className="w-full max-w-[430px] bg-white rounded-[18px] border border-[#E6DED1] p-7 shadow-(--shadow-card)">
+          <div className="w-full flex flex-col items-center justify-center">
+            <div className="w-full max-w-[440px] bg-white rounded-[18px] border border-[#E6DED1] px-6 py-7 sm:px-8 sm:py-8 shadow-(--shadow-card)">
               <div className="flex items-center gap-2.5 mb-4">
-                <CodeSyncLogo size={32} showWordmark={false} />
-                <span className="px-2.5 py-0.5 rounded-md bg-[#F5F1EA] border border-[#E6DED1] font-mono-code text-[10.5px] font-semibold text-[#5C5E56]">
+                <CodeSyncLogo size={30} showWordmark={false} />
+                <span className="px-2.5 py-0.5 rounded-md bg-[#F5F1EA] border border-[#E6DED1] font-mono-code text-[10.5px] font-semibold tracking-wide text-[#5C5E56]">
                   CODESYNC WORKSPACE
                 </span>
               </div>
@@ -320,60 +309,63 @@ export const RegisterPage: React.FC = () => {
                 </div>
               )}
 
-              <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
+              <form onSubmit={handleSubmit} className="mt-5 space-y-4">
                 <div>
-                  <label className="block text-[12px] font-medium text-[#242821] mb-1">
+                  <label className="block text-[12px] font-medium text-[#242821] mb-1.5">
                     Full Name
                   </label>
                   <div className="relative">
                     <UserIcon
                       size={15}
-                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8E9087]"
+                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8E9087] pointer-events-none"
                     />
                     <input
                       type="text"
+                      autoComplete="name"
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
                       placeholder="Enter your full name"
-                      className="w-full pl-10 pr-3 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13.5px] focus:outline-none focus:border-[#4A7C59] focus:bg-white"
+                      className="w-full h-[42px] pl-10 pr-3.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13.5px] focus:outline-none focus:border-[#4A7C59] focus:bg-white transition-colors"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-[12px] font-medium text-[#242821] mb-1">
+                  <label className="block text-[12px] font-medium text-[#242821] mb-1.5">
                     Email Address
                   </label>
                   <div className="relative">
                     <Mail
                       size={15}
-                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8E9087]"
+                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8E9087] pointer-events-none"
                     />
                     <input
                       type="email"
+                      autoComplete="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="Enter your email address"
-                      className="w-full pl-10 pr-3 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13.5px] focus:outline-none focus:border-[#4A7C59] focus:bg-white"
+                      className="w-full h-[42px] pl-10 pr-3.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13.5px] focus:outline-none focus:border-[#4A7C59] focus:bg-white transition-colors"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-[12px] font-medium text-[#242821] mb-1">
+                  <label className="block text-[12px] font-medium text-[#242821] mb-1.5">
                     Password
                   </label>
                   <div className="relative">
                     <Lock
                       size={15}
-                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8E9087]"
+                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8E9087] pointer-events-none"
                     />
                     <input
                       type={showPw ? 'text' : 'password'}
+                      autoComplete="new-password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Create a password"
-                      className="w-full pl-10 pr-10 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13.5px] focus:outline-none focus:border-[#4A7C59] focus:bg-white"
+                      className="w-full h-[42px] pl-10 pr-10 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13.5px] focus:outline-none focus:border-[#4A7C59] focus:bg-white transition-colors"
                     />
                     <button
                       type="button"
@@ -385,9 +377,9 @@ export const RegisterPage: React.FC = () => {
                     </button>
                   </div>
                   <div className="mt-2">
-                    <div className="flex items-center justify-between text-[11px] text-[#6F7169] mb-1">
-                      <span>Password strength:</span>
-                      <span className="font-medium text-[#4A7C59]">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-[#6F7169] mb-1.5">
+                      <span className="whitespace-nowrap">Password strength:</span>
+                      <span className="font-medium text-[#4A7C59] whitespace-nowrap">
                         {strength.label}
                       </span>
                     </div>
@@ -411,20 +403,21 @@ export const RegisterPage: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-[12px] font-medium text-[#242821] mb-1">
+                  <label className="block text-[12px] font-medium text-[#242821] mb-1.5">
                     Confirm Password
                   </label>
                   <div className="relative">
                     <Lock
                       size={15}
-                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8E9087]"
+                      className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8E9087] pointer-events-none"
                     />
                     <input
                       type={showConfirm ? 'text' : 'password'}
+                      autoComplete="new-password"
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder="Confirm your password"
-                      className="w-full pl-10 pr-10 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13.5px] focus:outline-none focus:border-[#4A7C59] focus:bg-white"
+                      className="w-full h-[42px] pl-10 pr-10 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13.5px] focus:outline-none focus:border-[#4A7C59] focus:bg-white transition-colors"
                     />
                     <button
                       type="button"
@@ -437,12 +430,12 @@ export const RegisterPage: React.FC = () => {
                   </div>
                 </div>
 
-                <label className="flex items-start gap-2.5 text-[12px] text-[#4E5149] cursor-pointer select-none pt-1">
+                <label className="flex items-start gap-2.5 text-[12px] leading-relaxed text-[#4E5149] cursor-pointer select-none pt-0.5">
                   <input
                     type="checkbox"
                     checked={acceptedTerms}
                     onChange={(e) => setAcceptedTerms(e.target.checked)}
-                    className="mt-0.5 accent-[#4A7C59] rounded"
+                    className="mt-1 accent-[#4A7C59] rounded shrink-0"
                   />
                   <span>
                     I agree to the{' '}
@@ -460,7 +453,7 @@ export const RegisterPage: React.FC = () => {
                 <button
                   type="submit"
                   disabled={loading}
-                  className="w-full py-2.5 px-4 rounded-[10px] bg-[#4A7C59] hover:bg-[#3D684A] text-white font-medium text-[13.5px] flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
+                  className="w-full h-[42px] px-4 rounded-[10px] bg-[#4A7C59] hover:bg-[#3D684A] text-white font-medium text-[13.5px] flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
                 >
                   <span>{loading ? 'Creating Account...' : 'Create Account'}</span>
                   <ArrowRight size={15} />
@@ -478,27 +471,27 @@ export const RegisterPage: React.FC = () => {
               <div className="space-y-2.5">
                 <button
                   type="button"
+                  onClick={handleGoogleSignUp}
+                  className="w-full h-[42px] px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <span className="font-bold text-[#4285F4]">G</span>
+                  <span>Continue with Google</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={handleOpenGitHubModal}
                   disabled={githubLoading}
-                  className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
+                  className="w-full h-[42px] px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors disabled:opacity-60 cursor-pointer"
                 >
                   <GitHubIcon size={16} />
                   <span>
                     {githubLoading ? 'Redirecting to GitHub...' : 'Continue with GitHub'}
                   </span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={handleGoogleSignUp}
-                  className="w-full py-2.5 px-4 rounded-[10px] bg-white border border-[#E6DED1] hover:bg-[#FAF6F0] text-[#242821] text-[13px] font-medium flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
-                >
-                  <span className="font-bold text-[#4285F4]">G</span>
-                  <span>Continue with Google</span>
-                </button>
               </div>
 
-              <p className="mt-4 text-center text-[12.5px] text-[#6F7169]">
+              <p className="mt-5 text-center text-[12.5px] text-[#6F7169]">
                 Already have an account?{' '}
                 <Link
                   to={buildAuthRouteWithRedirect('/login', location.search)}
@@ -508,27 +501,12 @@ export const RegisterPage: React.FC = () => {
                 </Link>
               </p>
             </div>
+
+            <p className="mt-4 text-[11px] text-[#8E9087] text-center">
+              © 2026 CodeSync. Collaborative Cloud IDE &amp; Synchronized Debugging.
+            </p>
           </div>
         </div>
-      </div>
-
-      <footer className="px-6 py-3 border-t border-[#EDE6DA] bg-[#F5F1EA]/70 flex flex-wrap items-center justify-between gap-3 text-[11.5px] text-[#6F7169] font-mono-code">
-        <div className="flex items-center gap-3 flex-wrap">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[#4A7C59]" />
-            Auth: Supabase JWKS
-          </span>
-          <span>•</span>
-          <span>Protocol: WebSockets (Yjs CRDT)</span>
-        </div>
-        <div className="flex items-center gap-4 font-sans">
-          <span>Privacy Policy</span>
-          <span>/</span>
-          <span>Documentation</span>
-          <span>/</span>
-          <span>Status</span>
-        </div>
-      </footer>
 
       <GitHubConnectModal
         open={githubModalOpen}
