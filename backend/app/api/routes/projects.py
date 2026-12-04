@@ -1,6 +1,7 @@
 """
 Project, Membership, and Workspace Team API routes.
 """
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -15,14 +16,22 @@ from app.models.project import Project
 from app.models.file import ProjectFile, FileSnapshot, compute_sha256, filename_from_path
 from app.models.invitation import Invitation
 from app.models.revision import SourceRevisionEvent
+from app.models.workspace import ActivityEvent, ProjectRecentAccess
 from app.services.collab_manager import collab_manager
 from app.services.invitation_service import (
+    apply_delivery_result,
     create_or_refresh_project_invitation,
     expire_if_needed,
     generate_invitation_token,
     send_invitation_email,
     build_invite_url,
     serialize_invitation,
+)
+from app.services.workspace_events import (
+    compute_effective_status,
+    create_notification,
+    push_notification_ws,
+    record_activity,
 )
 from app.schemas.project import (
     ProjectCreate,
@@ -88,9 +97,15 @@ def _template_files(project_name: str, language: str, template: str) -> list[tup
     ]
 
 
-async def _serialize_project(project: Project, db: AsyncSession, current_user_id: UUID | None = None) -> ProjectResponse:
+async def _serialize_project(
+    project: Project,
+    db: AsyncSession,
+    current_user_id: UUID | None = None,
+    last_accessed_at: datetime | None = None,
+) -> ProjectResponse:
     owner_res = await db.execute(select(User).where(User.id == project.owner_id))
     owner = owner_res.scalar_one_or_none()
+    owner_name = (owner.name or owner.username) if owner else None
     collaborators: list[CollaboratorBrief] = []
     user_role: MemberRole | None = MemberRole.OWNER if current_user_id == project.owner_id else None
     if owner:
@@ -125,6 +140,7 @@ async def _serialize_project(project: Project, db: AsyncSession, current_user_id
         description=project.description,
         icon=project.icon,
         owner_id=project.owner_id,
+        owner_name=owner_name,
         owner_supabase_user_id=owner.supabase_user_id if owner else None,
         visibility=project.visibility,
         programming_language=project.programming_language,
@@ -138,6 +154,7 @@ async def _serialize_project(project: Project, db: AsyncSession, current_user_id
         user_role=user_role,
         collaborators=collaborators,
         file_count=file_count,
+        last_accessed_at=last_accessed_at,
         created_at=project.created_at,
         updated_at=project.updated_at,
     )
@@ -156,7 +173,11 @@ async def list_projects(
         .order_by(Project.updated_at.desc())
     )
     projects = result.scalars().all()
-    return [await _serialize_project(p, db, current_user.id) for p in projects]
+    recent_res = await db.execute(
+        select(ProjectRecentAccess).where(ProjectRecentAccess.user_id == current_user.id)
+    )
+    recent_map = {r.project_id: r.last_accessed_at for r in recent_res.scalars().all()}
+    return [await _serialize_project(p, db, current_user.id, recent_map.get(p.id)) for p in projects]
 
 
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -231,13 +252,21 @@ async def create_project(
             )
         )
 
+    await record_activity(
+        db,
+        project_id=project.id,
+        actor_user_id=current_user.id,
+        event_type="project_created",
+        description=f"created project {project.name}",
+    )
+
     seen_invite_emails: set[str] = set()
     for raw_email in project_in.invite_emails:
         clean_email = raw_email.strip().lower()
         if not clean_email or clean_email in seen_invite_emails or clean_email == current_user.email.lower():
             continue
         seen_invite_emails.add(clean_email)
-        await create_or_refresh_project_invitation(
+        inv, _, _ = await create_or_refresh_project_invitation(
             project=project,
             invited_email_raw=clean_email,
             assigned_role=MemberRole.EDITOR,
@@ -245,10 +274,63 @@ async def create_project(
             db=db,
             allow_existing_pending_refresh=False,
         )
+        await record_activity(
+            db,
+            project_id=project.id,
+            actor_user_id=current_user.id,
+            event_type="member_invited",
+            description=f"invited {inv.invited_email} as Editor",
+        )
 
     await db.commit()
     await db.refresh(project)
     return await _serialize_project(project, db, current_user.id)
+
+
+@router.post("/{project_id}/open")
+async def record_project_open(
+    project_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Record per-user recent access timestamp when opening a project workspace."""
+    project = await verify_project_access(project_id, current_user, db, MemberRole.VIEWER)
+    now = datetime.now(timezone.utc)
+    rec = (
+        await db.execute(
+            select(ProjectRecentAccess).where(
+                ProjectRecentAccess.user_id == current_user.id,
+                ProjectRecentAccess.project_id == project_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if rec:
+        rec.last_accessed_at = now
+    else:
+        db.add(ProjectRecentAccess(user_id=current_user.id, project_id=project_id, last_accessed_at=now))
+
+    cutoff = now - timedelta(minutes=5)
+    recent_open_ev = (
+        await db.execute(
+            select(ActivityEvent.id).where(
+                ActivityEvent.project_id == project_id,
+                ActivityEvent.actor_user_id == current_user.id,
+                ActivityEvent.event_type == "project_opened",
+                ActivityEvent.created_at >= cutoff,
+            )
+        )
+    ).scalar_one_or_none()
+    if not recent_open_ev:
+        await record_activity(
+            db,
+            project_id=project.id,
+            actor_user_id=current_user.id,
+            event_type="project_opened",
+            description=f"opened {project.name}",
+        )
+
+    await db.commit()
+    return {"project_id": str(project_id), "last_accessed_at": now.isoformat()}
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)
@@ -273,6 +355,13 @@ async def update_project(
         val = getattr(project_in, field)
         if val is not None:
             setattr(project, field, val)
+    await record_activity(
+        db,
+        project_id=project.id,
+        actor_user_id=current_user.id,
+        event_type="project_updated",
+        description=f"updated details for {project.name}",
+    )
     await db.commit()
     await db.refresh(project)
     return await _serialize_project(project, db, current_user.id)
@@ -315,7 +404,7 @@ async def list_project_members(
             role=m.role,
             invited_by=m.invited_by,
             invited_by_name=(m.inviter.name or m.inviter.username) if m.inviter else None,
-            status=m.user.status,
+            status=compute_effective_status(m.user),
             last_active=m.user.last_active,
             joined_at=m.joined_at,
         )
@@ -369,22 +458,56 @@ async def invite_to_project(
     project = await verify_project_access(project_id, current_user, db, MemberRole.ADMIN)
     owner_res = await db.execute(select(User).where(User.id == project.owner_id))
     owner = owner_res.scalar_one_or_none()
-    inv, invite_url, dispatched = await create_or_refresh_project_invitation(
+    inv, invite_url, delivery = await create_or_refresh_project_invitation(
         project=project,
         invited_email_raw=str(invite_in.email),
         assigned_role=invite_in.role,
         invited_by_user=current_user,
         db=db,
     )
+    await db.flush()
+    target_user = (
+        await db.execute(select(User).where(func.lower(User.email) == inv.invited_email.lower()))
+    ).scalar_one_or_none()
+    await record_activity(
+        db,
+        project_id=project.id,
+        actor_user_id=current_user.id,
+        target_user_id=target_user.id if target_user else None,
+        event_type="member_invited",
+        description=f"invited {inv.invited_email} as {inv.assigned_role.value.title()}",
+        meta={"invited_email": inv.invited_email, "role": inv.assigned_role.value},
+    )
+    pending_notif = None
+    if target_user:
+        pending_notif = await create_notification(
+            db,
+            recipient_user_id=target_user.id,
+            actor_user_id=current_user.id,
+            project_id=project.id,
+            invitation_id=inv.id,
+            event_type="project_invitation_received",
+            title="New Project Invitation",
+            description=f"You have been invited to join {project.name} as {inv.assigned_role.value.title()}.",
+            action_url=f"/invitations/{inv.id}",
+            meta={"role": inv.assigned_role.value},
+        )
     await db.commit()
     await db.refresh(inv)
+    if pending_notif:
+        await push_notification_ws(
+            pending_notif,
+            actor_name=current_user.name or current_user.username,
+            project_name=project.name,
+            invitation_status="pending",
+        )
     return serialize_invitation(
         inv,
         project_name=project.name,
         owner_name=(owner.name or owner.username) if owner else None,
         invited_by_name=current_user.name or current_user.username,
         invite_url=invite_url,
-        email_dispatched=dispatched,
+        email_dispatched=delivery.dispatched,
     )
 
 
@@ -415,13 +538,14 @@ async def resend_project_invitation(
     inv.expires_at = datetime.now(timezone.utc) + timedelta(days=7)
     inv.invited_by = current_user.id
     invite_url = build_invite_url(raw_token)
-    dispatched = await send_invitation_email(
+    delivery = await send_invitation_email(
         inv.invited_email,
         project.name,
         current_user.name or current_user.username,
         inv.assigned_role.value,
         invite_url,
     )
+    apply_delivery_result(inv, delivery)
     await db.commit()
     await db.refresh(inv)
     return serialize_invitation(
@@ -429,7 +553,7 @@ async def resend_project_invitation(
         project_name=project.name,
         invited_by_name=current_user.name or current_user.username,
         invite_url=invite_url,
-        email_dispatched=dispatched,
+        email_dispatched=delivery.dispatched,
     )
 
 
@@ -456,6 +580,13 @@ async def revoke_project_invitation(
         )
     inv.status = "revoked"
     inv.invitation_token_hash = None
+    await record_activity(
+        db,
+        project_id=project.id,
+        actor_user_id=current_user.id,
+        event_type="invitation_revoked",
+        description=f"revoked pending invitation for {inv.invited_email}",
+    )
     await db.commit()
     await db.refresh(inv)
     return serialize_invitation(inv, project_name=project.name)
@@ -487,9 +618,39 @@ async def update_member_role(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot promote another member to owner")
     if (member.role == MemberRole.ADMIN or role_in.role == MemberRole.ADMIN) and project.owner_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only project owner can manage admin roles")
+    prev_role = member.role.value
     member.role = role_in.role
+    target_name = member.user.name or member.user.username
+    await record_activity(
+        db,
+        project_id=project.id,
+        actor_user_id=current_user.id,
+        target_user_id=member.user_id,
+        event_type="member_role_changed",
+        description=f"changed {target_name}'s role from {prev_role.title()} to {role_in.role.value.title()}",
+        meta={"previous_role": prev_role, "new_role": role_in.role.value},
+    )
+    role_notif = None
+    if member.user_id != current_user.id:
+        role_notif = await create_notification(
+            db,
+            recipient_user_id=member.user_id,
+            actor_user_id=current_user.id,
+            project_id=project.id,
+            event_type="role_changed",
+            title="Project Role Updated",
+            description=f"Your role on {project.name} was updated to {role_in.role.value.title()}.",
+            action_url=f"/projects/{project.id}/ide",
+            meta={"role": role_in.role.value},
+        )
     await db.commit()
     await db.refresh(member)
+    if role_notif:
+        await push_notification_ws(
+            role_notif,
+            actor_name=current_user.name or current_user.username,
+            project_name=project.name,
+        )
     return ProjectMemberResponse(
         id=member.id,
         user_id=member.user_id,
@@ -497,7 +658,7 @@ async def update_member_role(
         username=member.user.username,
         email=member.user.email,
         role=member.role,
-        status=member.user.status,
+        status=compute_effective_status(member.user),
         last_active=member.user.last_active,
         joined_at=member.joined_at,
     )
@@ -525,8 +686,33 @@ async def remove_member(
     if member.role == MemberRole.ADMIN and project.owner_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only project owner can remove an admin")
     removed_uid = str(member.user_id)
+    target_user = (await db.execute(select(User).where(User.id == member.user_id))).scalar_one_or_none()
+    target_label = (target_user.name or target_user.username) if target_user else "Collaborator"
     await db.delete(member)
+    await record_activity(
+        db,
+        project_id=project.id,
+        actor_user_id=current_user.id,
+        target_user_id=member.user_id,
+        event_type="member_removed",
+        description=f"removed {target_label} from {project.name}",
+    )
+    rm_notif = await create_notification(
+        db,
+        recipient_user_id=member.user_id,
+        actor_user_id=current_user.id,
+        project_id=project.id,
+        event_type="member_removed",
+        title="Project Access Removed",
+        description=f"Your collaborator access to {project.name} was removed by {current_user.name or current_user.username}.",
+        action_url="/dashboard",
+    )
     await db.commit()
+    await push_notification_ws(
+        rm_notif,
+        actor_name=current_user.name or current_user.username,
+        project_name=project.name,
+    )
     await collab_manager.kick_user_from_project(str(project_id), removed_uid)
     return None
 
@@ -571,6 +757,31 @@ async def transfer_project_ownership(
 
     target_member.role = MemberRole.OWNER
     project.owner_id = payload.new_owner_user_id
+    target_user = (await db.execute(select(User).where(User.id == payload.new_owner_user_id))).scalar_one_or_none()
+    target_name = (target_user.name or target_user.username) if target_user else "Collaborator"
+    await record_activity(
+        db,
+        project_id=project.id,
+        actor_user_id=current_user.id,
+        target_user_id=payload.new_owner_user_id,
+        event_type="ownership_transferred",
+        description=f"transferred ownership of {project.name} to {target_name}",
+    )
+    xfer_notif = await create_notification(
+        db,
+        recipient_user_id=payload.new_owner_user_id,
+        actor_user_id=current_user.id,
+        project_id=project.id,
+        event_type="ownership_transferred",
+        title="Project Ownership Transferred",
+        description=f"You are now the owner of {project.name}.",
+        action_url=f"/projects/{project.id}/ide",
+    )
     await db.commit()
+    await push_notification_ws(
+        xfer_notif,
+        actor_name=current_user.name or current_user.username,
+        project_name=project.name,
+    )
     await db.refresh(project)
     return await _serialize_project(project, db, current_user.id)

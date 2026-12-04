@@ -1,49 +1,231 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bell,
+  Check,
+  CheckCheck,
   Clock,
   FolderOpen,
   LayoutGrid,
   LogOut,
   Menu,
   MoreVertical,
+  RefreshCw,
   Settings,
-  Users,
   Share2,
+  Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import {
+  WS_BASE_URL,
+  authApi,
+  getAccessToken,
+  notificationsApi,
+  teamApi,
+} from '../../services/api';
+import type { WorkspaceNotification } from '../../types';
 import { CodeSyncLogo } from '../common/CodeSyncLogo';
-import { Avatar, Modal, PrimaryButton, SearchInput, StatusBadge } from '../common/TerraUI';
+import { Avatar, SearchInput, StatusBadge } from '../common/TerraUI';
 
 interface WorkspaceShellProps {
   searchQuery?: string;
   onSearchChange?: (q: string) => void;
   activeNav?: 'dashboard' | 'mine' | 'shared' | 'recent' | 'team' | 'settings';
   onSelectFilter?: (filter: 'all' | 'mine' | 'shared' | 'recent') => void;
-  notifications?: Array<{ id: string; title: string; time: string }>;
+  onNotificationEvent?: () => void;
   children: React.ReactNode;
+}
+
+function formatNotifTime(iso: string): string {
+  const diffMs = Math.max(0, Date.now() - new Date(iso).getTime());
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return new Date(iso).toLocaleDateString();
 }
 
 export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   searchQuery = '',
   onSearchChange,
-  activeNav = 'dashboard',
+  activeNav,
   onSelectFilter,
-  notifications = [],
+  onNotificationEvent,
   children,
 }) => {
-  const { user, logout } = useAuth();
+  const { user, isAuthenticated, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const [notifs, setNotifs] = useState<WorkspaceNotification[]>([]);
+  const [notifLoading, setNotifLoading] = useState(false);
+  const [notifError, setNotifError] = useState<string | null>(null);
+  const [notifActionId, setNotifActionId] = useState<string | null>(null);
 
   const displayName = user?.name || user?.username || 'Developer';
   const displayEmail = user?.email || '';
+
+  const resolvedNav: NonNullable<WorkspaceShellProps['activeNav']> = (() => {
+    if (activeNav) return activeNav;
+    if (location.pathname.startsWith('/workspace/team')) return 'team';
+    if (location.pathname.startsWith('/settings')) return 'settings';
+    if (location.pathname === '/dashboard') {
+      const f = new URLSearchParams(location.search).get('filter');
+      if (f === 'mine' || f === 'shared' || f === 'recent') return f;
+    }
+    return 'dashboard';
+  })();
+
+  const fetchNotifications = useCallback(async () => {
+    if (!isAuthenticated) return;
+    setNotifLoading(true);
+    setNotifError(null);
+    try {
+      const data = await notificationsApi.list();
+      setNotifs(data);
+    } catch (err: any) {
+      setNotifError(err?.response?.data?.detail || 'Could not load notifications.');
+    } finally {
+      setNotifLoading(false);
+    }
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    void fetchNotifications();
+  }, [isAuthenticated, user?.id, fetchNotifications]);
+
+  // Real-time authenticated WebSocket notifications & presence heartbeat
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let active = true;
+    let ws: WebSocket | null = null;
+    let pingTimer: number | null = null;
+    let reconnectTimer: number | null = null;
+
+    const connect = async () => {
+      const token = await getAccessToken();
+      if (!token || !active) return;
+      const wsUrl = `${WS_BASE_URL}/ws/notifications?token=${encodeURIComponent(token)}`;
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => {
+        pingTimer = window.setInterval(() => {
+          if (ws?.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+          } else {
+            void authApi.ping().catch(() => null);
+          }
+        }, 30000);
+      };
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === 'notification' && msg.notification) {
+            const incoming = msg.notification as WorkspaceNotification;
+            setNotifs((prev) => [incoming, ...prev.filter((n) => n.id !== incoming.id)]);
+            onNotificationEvent?.();
+          }
+        } catch {
+          // ignore non-JSON frames
+        }
+      };
+      ws.onclose = () => {
+        if (pingTimer) clearInterval(pingTimer);
+        if (active) {
+          reconnectTimer = window.setTimeout(() => {
+            void connect();
+          }, 5000);
+        }
+      };
+    };
+
+    void connect();
+    return () => {
+      active = false;
+      if (pingTimer) clearInterval(pingTimer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      ws?.close();
+    };
+  }, [isAuthenticated, user?.id]);
+
+  const unreadCount = notifs.filter((n) => !n.is_read).length;
+
+  const handleMarkRead = async (n: WorkspaceNotification) => {
+    if (n.is_read) return;
+    try {
+      const updated = await notificationsApi.markRead(n.id);
+      setNotifs((prev) => prev.map((x) => (x.id === n.id ? updated : x)));
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    try {
+      await notificationsApi.markAllRead();
+      const nowIso = new Date().toISOString();
+      setNotifs((prev) => prev.map((n) => ({ ...n, is_read: true, read_at: n.read_at || nowIso })));
+    } catch (err: any) {
+      setNotifError(err?.response?.data?.detail || 'Failed to mark notifications as read.');
+    }
+  };
+
+  const handleNotifAcceptInvite = async (n: WorkspaceNotification) => {
+    if (!n.invitation_id) return;
+    setNotifActionId(n.id);
+    setNotifError(null);
+    try {
+      await teamApi.acceptInvitation(n.invitation_id);
+      await notificationsApi.markRead(n.id).catch(() => null);
+      setNotifs((prev) =>
+        prev.map((x) =>
+          x.id === n.id ? { ...x, is_read: true, invitation_status: 'accepted' } : x
+        )
+      );
+      setNotifOpen(false);
+      onNotificationEvent?.();
+      if (n.project_id) {
+        navigate(`/projects/${n.project_id}/ide`);
+      }
+    } catch (err: any) {
+      setNotifError(err?.response?.data?.detail || 'Could not accept invitation.');
+    } finally {
+      setNotifActionId(null);
+    }
+  };
+
+  const handleNotifDeclineInvite = async (n: WorkspaceNotification) => {
+    if (!n.invitation_id) return;
+    setNotifActionId(n.id);
+    setNotifError(null);
+    try {
+      await teamApi.declineInvitation(n.invitation_id);
+      await notificationsApi.markRead(n.id).catch(() => null);
+      setNotifs((prev) =>
+        prev.map((x) =>
+          x.id === n.id ? { ...x, is_read: true, invitation_status: 'declined' } : x
+        )
+      );
+      onNotificationEvent?.();
+    } catch (err: any) {
+      setNotifError(err?.response?.data?.detail || 'Could not decline invitation.');
+    } finally {
+      setNotifActionId(null);
+    }
+  };
+
+  const handleOpenNotifTarget = async (n: WorkspaceNotification) => {
+    await handleMarkRead(n);
+    setNotifOpen(false);
+    if (n.action_url) {
+      navigate(n.action_url);
+    }
+  };
 
   const handleNavClick = (
     key: 'dashboard' | 'mine' | 'shared' | 'recent' | 'team' | 'settings'
@@ -54,12 +236,14 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       return;
     }
     if (key === 'settings') {
-      setSettingsOpen(true);
+      navigate('/settings');
       return;
     }
-    if (location.pathname !== '/dashboard') {
-      navigate(`/dashboard${key === 'dashboard' ? '' : `?filter=${key}`}`);
-    } else if (onSelectFilter) {
+    const targetUrl = key === 'dashboard' ? '/dashboard' : `/dashboard?filter=${key}`;
+    if (location.pathname !== '/dashboard' || location.search !== (key === 'dashboard' ? '' : `?filter=${key}`)) {
+      navigate(targetUrl);
+    }
+    if (location.pathname === '/dashboard' && onSelectFilter) {
       onSelectFilter(key === 'dashboard' ? 'all' : key);
     }
   };
@@ -92,7 +276,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         </div>
         <nav className="space-y-1">
           {navItems.map((item) => {
-            const isActive = activeNav === item.key;
+            const isActive = resolvedNav === item.key;
             return (
               <button
                 key={item.key}
@@ -139,11 +323,11 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               type="button"
               onClick={() => {
                 setUserMenuOpen(false);
-                setSettingsOpen(true);
+                navigate('/settings');
               }}
               className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-[12.5px] text-[#242821] hover:bg-[#F5F1EA] cursor-pointer"
             >
-              <Settings size={14} /> Workspace Settings
+              <Settings size={14} /> Account Settings
             </button>
             <button
               type="button"
@@ -201,7 +385,13 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             </button>
             <SearchInput
               value={searchQuery}
-              onChange={(v) => onSearchChange?.(v)}
+              onChange={(v) => {
+                if (onSearchChange) {
+                  onSearchChange(v);
+                } else if (v.trim() && location.pathname !== '/dashboard') {
+                  navigate('/dashboard');
+                }
+              }}
               placeholder="Search projects, repos, tags..."
               className="w-full"
             />
@@ -211,37 +401,161 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setNotifOpen((v) => !v)}
+                onClick={() => {
+                  const next = !notifOpen;
+                  setNotifOpen(next);
+                  if (next) void fetchNotifications();
+                }}
                 aria-label="Notifications"
                 className="relative p-2 rounded-full hover:bg-[#EFEAE0] text-[#4E5149] transition-colors cursor-pointer"
               >
                 <Bell size={18} />
-                {notifications.length > 0 && (
-                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#B58C49]" />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#C84C45] text-white text-[10px] font-semibold flex items-center justify-center">
+                    {unreadCount > 9 ? '9+' : unreadCount}
+                  </span>
                 )}
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-72 bg-white rounded-[14px] border border-[#E6DED1] shadow-lg p-3 z-40">
-                  <div className="flex items-center justify-between pb-2 mb-2 border-b border-[#EDE6DA]">
-                    <span className="text-[12.5px] font-semibold">Notifications</span>
-                    <StatusBadge tone="green">{notifications.length}</StatusBadge>
+                <div className="absolute right-0 mt-2 w-[340px] sm:w-[370px] bg-white rounded-[14px] border border-[#E6DED1] shadow-xl p-3.5 z-40">
+                  <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-[#EDE6DA]">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13px] font-semibold text-[#242821]">
+                        Notifications
+                      </span>
+                      <StatusBadge tone={unreadCount > 0 ? 'amber' : 'neutral'}>
+                        {unreadCount} unread
+                      </StatusBadge>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {unreadCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleMarkAllRead}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#4A7C59] hover:underline cursor-pointer"
+                        >
+                          <CheckCheck size={12} /> Mark all read
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void fetchNotifications()}
+                        className="p-1 rounded hover:bg-[#FAF6F0] text-[#6F7169] cursor-pointer"
+                        title="Refresh notifications"
+                      >
+                        <RefreshCw size={12} />
+                      </button>
+                    </div>
                   </div>
-                  {notifications.length === 0 ? (
-                    <div className="py-4 text-center text-[12px] text-[#6F7169]">
-                      All workspace sessions are up to date.
+
+                  {notifError && (
+                    <div className="mb-2 p-2.5 rounded-lg bg-[#FDECEB] border border-[#F4C7C3] text-[11.5px] text-[#9E3530] flex items-center justify-between">
+                      <span>{notifError}</span>
+                      <button
+                        type="button"
+                        onClick={() => void fetchNotifications()}
+                        className="underline font-medium cursor-pointer ml-2"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+
+                  {notifLoading && notifs.length === 0 ? (
+                    <div className="py-6 text-center text-[12px] text-[#6F7169]">
+                      Loading notifications...
+                    </div>
+                  ) : notifs.length === 0 ? (
+                    <div className="py-6 text-center text-[12px] text-[#6F7169]">
+                      No notifications yet. Invitations and collaboration updates appear here.
                     </div>
                   ) : (
-                    <div className="space-y-2 max-h-60 overflow-y-auto">
-                      {notifications.map((n) => (
-                        <div
-                          key={n.id}
-                          className="p-2 rounded-lg bg-[#FAF6F0] border border-[#EDE6DA] text-[12px]"
-                        >
-                          <div className="font-medium text-[#242821]">{n.title}</div>
-                          <div className="text-[11px] text-[#6F7169] mt-0.5">{n.time}</div>
-                        </div>
-                      ))}
+                    <div className="space-y-2 max-h-80 overflow-y-auto pr-0.5">
+                      {notifs.map((n) => {
+                        const isPendingInvite =
+                          n.event_type === 'project_invitation_received' &&
+                          n.invitation_id &&
+                          n.invitation_status === 'pending';
+                        return (
+                          <div
+                            key={n.id}
+                            className={`p-2.5 rounded-[10px] border text-[12px] transition-colors ${
+                              n.is_read
+                                ? 'bg-[#FAF6F0]/60 border-[#EDE6DA]'
+                                : 'bg-[#E8F3EB]/55 border-[#CBEAD2]'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="font-semibold text-[#242821] flex items-center gap-1.5">
+                                {!n.is_read && (
+                                  <span className="w-2 h-2 rounded-full bg-[#4A7C59] shrink-0" />
+                                )}
+                                <span>{n.title}</span>
+                              </div>
+                              <span className="text-[10.5px] text-[#8E9087] whitespace-nowrap">
+                                {formatNotifTime(n.created_at)}
+                              </span>
+                            </div>
+                            <p className="text-[11.5px] text-[#4E5149] mt-1 leading-snug">
+                              {n.description}
+                            </p>
+                            {n.project_name && (
+                              <div className="text-[10.5px] text-[#6F7169] mt-1 font-mono-code">
+                                Project: {n.project_name}
+                              </div>
+                            )}
+
+                            <div className="mt-2 flex items-center justify-between gap-2 flex-wrap">
+                              {isPendingInvite ? (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={notifActionId === n.id}
+                                    onClick={() => void handleNotifAcceptInvite(n)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#4A7C59] text-white text-[11px] font-medium hover:bg-[#3B6648] cursor-pointer"
+                                  >
+                                    <Check size={11} /> Accept
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={notifActionId === n.id}
+                                    onClick={() => void handleNotifDeclineInvite(n)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] bg-white border border-[#E6DED1] text-[#6F7169] text-[11px] font-medium hover:bg-[#FAF6F0] cursor-pointer"
+                                  >
+                                    Decline
+                                  </button>
+                                </div>
+                              ) : (
+                                <span />
+                              )}
+
+                              <div className="flex items-center gap-2.5 ml-auto">
+                                {n.action_url && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleOpenNotifTarget(n)}
+                                    className="text-[11px] font-medium text-[#4A7C59] hover:underline cursor-pointer"
+                                  >
+                                    {n.event_type === 'project_invitation_received'
+                                      ? 'View Invitation'
+                                      : 'Open'}
+                                  </button>
+                                )}
+                                {!n.is_read && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleMarkRead(n)}
+                                    className="text-[11px] text-[#6F7169] hover:text-[#242821] cursor-pointer"
+                                  >
+                                    Mark read
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -250,11 +564,11 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => navigate('/settings')}
               className="cursor-pointer rounded-full"
               title={`${displayName} (${displayEmail})`}
             >
-              <Avatar name={displayName} size="sm" />
+              <Avatar name={displayName} size="sm" status="Online" />
             </button>
           </div>
         </header>
@@ -263,51 +577,6 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           {children}
         </main>
       </div>
-
-      {/* Workspace Settings Modal */}
-      <Modal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        title="Workspace Settings"
-        subtitle="Manage your CodeSync profile and active session."
-        maxWidthClass="max-w-[460px]"
-      >
-        <div className="p-6 space-y-4">
-          <div className="flex items-center gap-3 p-3.5 rounded-[12px] bg-[#FAF6F0] border border-[#E6DED1]">
-            <Avatar name={displayName} size="md" status="Online" />
-            <div>
-              <div className="font-semibold text-[#242821]">{displayName}</div>
-              <div className="text-[12.5px] text-[#6F7169]">{displayEmail}</div>
-            </div>
-          </div>
-          <div className="text-[12.5px] text-[#6F7169] space-y-1.5">
-            <div className="flex justify-between py-1 border-b border-[#EDE6DA]">
-              <span>Username</span>
-              <span className="font-mono-code text-[#242821]">{user?.username}</span>
-            </div>
-            <div className="flex justify-between py-1 border-b border-[#EDE6DA]">
-              <span>Execution Runner</span>
-              <span className="text-[#4A7C59] font-medium">Isolated Python 3.13</span>
-            </div>
-            <div className="flex justify-between py-1">
-              <span>Collaboration Transport</span>
-              <span className="text-[#4A7C59] font-medium">Yjs CRDT + WebSocket</span>
-            </div>
-          </div>
-          <div className="flex items-center justify-between pt-2">
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="text-[13px] font-medium text-[#C84C45] hover:underline cursor-pointer"
-            >
-              Sign out of workspace
-            </button>
-            <PrimaryButton type="button" onClick={() => setSettingsOpen(false)}>
-              Done
-            </PrimaryButton>
-          </div>
-        </div>
-      </Modal>
     </div>
   );
 };

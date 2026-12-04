@@ -265,11 +265,11 @@ async def provision_or_sync_user(
             )
 
     if user:
-        if identity.full_name and user.full_name != identity.full_name:
+        if identity.full_name and not (user.full_name or "").strip():
             user.full_name = identity.full_name
         if identity.email and user.email != identity.email:
             user.email = identity.email
-        if identity.avatar_url and user.avatar_url != identity.avatar_url:
+        if identity.avatar_url and not user.avatar_url:
             user.avatar_url = identity.avatar_url
         user.status = "Online"
         user.last_active = now

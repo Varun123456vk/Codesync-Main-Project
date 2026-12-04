@@ -3,13 +3,14 @@ Pydantic schemas for User profiles authenticated via Supabase Auth.
 """
 from uuid import UUID
 from datetime import datetime
-from typing import Optional
-from pydantic import BaseModel, EmailStr
+from typing import Any, Dict, Optional
+from pydantic import BaseModel, EmailStr, Field
 
 
 class UserProfileUpdate(BaseModel):
-    full_name: Optional[str] = None
-    avatar_url: Optional[str] = None
+    full_name: Optional[str] = Field(default=None, max_length=100)
+    avatar_url: Optional[str] = Field(default=None, max_length=500)
+    preferences: Optional[Dict[str, Any]] = None
 
 
 class UserResponse(BaseModel):
@@ -20,7 +21,8 @@ class UserResponse(BaseModel):
     email: EmailStr
     username: str
     avatar_url: Optional[str] = None
-    status: str = "Online"
+    preferences: Dict[str, Any] = {}
+    status: str = "Offline"
     last_active: Optional[datetime] = None
     created_at: datetime
 

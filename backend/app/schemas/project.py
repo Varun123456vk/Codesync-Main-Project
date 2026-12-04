@@ -3,7 +3,7 @@ Pydantic schemas for Projects, Memberships, and Invitations.
 """
 from uuid import UUID
 from datetime import datetime
-from typing import Optional, List
+from typing import Any, Dict, Optional, List
 from pydantic import BaseModel, EmailStr, Field
 from app.models.user import MemberRole
 
@@ -69,6 +69,7 @@ class ProjectResponse(BaseModel):
     description: Optional[str]
     icon: str
     owner_id: UUID
+    owner_name: Optional[str] = None
     owner_supabase_user_id: Optional[UUID] = None
     visibility: str
     programming_language: str
@@ -82,6 +83,7 @@ class ProjectResponse(BaseModel):
     user_role: Optional[MemberRole] = None
     collaborators: List[CollaboratorBrief] = []
     file_count: int = 0
+    last_accessed_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 
@@ -129,5 +131,42 @@ class InvitationResponse(BaseModel):
     expires_at: Optional[datetime]
     invite_url: Optional[str] = None
     email_dispatched: bool = False
+    email_delivery_status: str = "not_configured"
+    email_provider: Optional[str] = None
+    email_delivery_error: Optional[str] = None
+    email_sent_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
+
+
+class NotificationResponse(BaseModel):
+    id: UUID
+    recipient_user_id: UUID
+    actor_user_id: Optional[UUID] = None
+    actor_name: Optional[str] = None
+    project_id: Optional[UUID] = None
+    project_name: Optional[str] = None
+    invitation_id: Optional[UUID] = None
+    invitation_status: Optional[str] = None
+    event_type: str
+    title: str
+    description: str
+    action_url: Optional[str] = None
+    meta: Dict[str, Any] = {}
+    is_read: bool = False
+    read_at: Optional[datetime] = None
+    created_at: datetime
+
+
+class ActivityEventResponse(BaseModel):
+    id: UUID
+    actor_user_id: Optional[UUID] = None
+    actor_name: str
+    project_id: UUID
+    project_name: str
+    event_type: str
+    target_user_id: Optional[UUID] = None
+    target_user_name: Optional[str] = None
+    description: str
+    meta: Dict[str, Any] = {}
+    created_at: datetime

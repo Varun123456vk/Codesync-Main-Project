@@ -71,6 +71,7 @@ export const DebugWorkspacePage: React.FC = () => {
         filesApi.list(projectId),
         debugApi.listSessions(projectId),
       ]);
+      void projectsApi.recordOpen(projectId).catch(() => null);
       setProject(proj);
       setFiles(fileList);
 

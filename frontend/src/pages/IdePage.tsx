@@ -163,6 +163,7 @@ export const IdePage: React.FC = () => {
         filesApi.revisions(projectId),
         debugApi.listSessions(projectId),
       ]);
+      void projectsApi.recordOpen(projectId).catch(() => null);
       setProject(proj);
       setFiles(fileList);
       setRevisions(revList);

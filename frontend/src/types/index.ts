@@ -1,5 +1,15 @@
 export type MemberRole = 'owner' | 'admin' | 'editor' | 'viewer';
 
+export interface UserPreferences {
+  default_language?: string;
+  editor_theme?: 'light' | 'dark';
+  tab_size?: number;
+  email_notifications?: boolean;
+  realtime_notifications?: boolean;
+  bio?: string;
+  [key: string]: unknown;
+}
+
 export interface User {
   id: string;
   supabase_user_id?: string;
@@ -8,6 +18,7 @@ export interface User {
   email: string;
   username: string;
   avatar_url?: string | null;
+  preferences?: UserPreferences;
   status: string;
   last_active?: string | null;
   created_at: string;
@@ -26,6 +37,7 @@ export interface Project {
   description?: string | null;
   icon: string;
   owner_id: string;
+  owner_name?: string | null;
   owner_supabase_user_id?: string | null;
   visibility: 'private' | 'shared';
   programming_language: string;
@@ -39,6 +51,7 @@ export interface Project {
   user_role?: MemberRole;
   collaborators: CollaboratorBrief[];
   file_count: number;
+  last_accessed_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -159,6 +172,43 @@ export interface Invitation {
   expires_at?: string | null;
   invite_url?: string | null;
   email_dispatched?: boolean;
+  email_delivery_status?: 'sent' | 'delivered' | 'failed' | 'bounced' | 'not_configured' | string;
+  email_provider?: string | null;
+  email_delivery_error?: string | null;
+  email_sent_at?: string | null;
+}
+
+export interface WorkspaceNotification {
+  id: string;
+  recipient_user_id: string;
+  actor_user_id?: string | null;
+  actor_name?: string | null;
+  project_id?: string | null;
+  project_name?: string | null;
+  invitation_id?: string | null;
+  invitation_status?: string | null;
+  event_type: string;
+  title: string;
+  description: string;
+  action_url?: string | null;
+  meta: Record<string, unknown>;
+  is_read: boolean;
+  read_at?: string | null;
+  created_at: string;
+}
+
+export interface ActivityEventItem {
+  id: string;
+  actor_user_id?: string | null;
+  actor_name: string;
+  project_id: string;
+  project_name: string;
+  event_type: string;
+  target_user_id?: string | null;
+  target_user_name?: string | null;
+  description: string;
+  meta: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface InvitationPreview {

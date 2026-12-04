@@ -3,7 +3,7 @@ Project Invitation database model using cryptographic SHA-256 single-use token h
 """
 import uuid
 from datetime import datetime, timedelta, timezone
-from sqlalchemy import Column, String, DateTime, ForeignKey, Enum as SQLEnum
+from sqlalchemy import Column, String, DateTime, ForeignKey, Enum as SQLEnum, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -26,6 +26,11 @@ class Invitation(Base):
     status = Column(String(20), nullable=False, default="pending")  # pending | accepted | declined | expired | revoked
     invited_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     accepted_at = Column(DateTime(timezone=True), nullable=True)
+    email_delivery_status = Column(String(30), nullable=False, default="not_configured")
+    email_provider = Column(String(40), nullable=True)
+    email_provider_id = Column(String(120), nullable=True, index=True)
+    email_delivery_error = Column(Text, nullable=True)
+    email_sent_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     expires_at = Column(
         DateTime(timezone=True),

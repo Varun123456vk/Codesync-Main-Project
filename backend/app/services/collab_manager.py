@@ -33,7 +33,44 @@ class CollaborationManager:
         self.project_socket_users: Dict[str, Dict[WebSocket, str]] = {}
         # active users per project_id -> {user_id: {user_id, name, initials, active_file, color}}
         self.project_presence: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        # user-level real-time notification sockets: user_id -> set of WebSocket
+        self.notification_sockets: Dict[str, Set[WebSocket]] = {}
         self._lock = asyncio.Lock()
+
+    async def connect_user_notifications(self, user_id: str, websocket: WebSocket) -> None:
+        await websocket.accept()
+        async with self._lock:
+            self.notification_sockets.setdefault(str(user_id), set()).add(websocket)
+
+    async def disconnect_user_notifications(self, user_id: str, websocket: WebSocket) -> None:
+        uid = str(user_id)
+        async with self._lock:
+            conns = self.notification_sockets.get(uid)
+            if conns is not None:
+                conns.discard(websocket)
+                if not conns:
+                    del self.notification_sockets[uid]
+
+    def is_user_online(self, user_id: str) -> bool:
+        uid = str(user_id)
+        if self.notification_sockets.get(uid):
+            return True
+        for sock_map in self.project_socket_users.values():
+            if uid in sock_map.values():
+                return True
+        if uid in self.doc_socket_users.values():
+            return True
+        return False
+
+    async def push_user_notification(self, user_id: str, payload: Dict[str, Any]) -> None:
+        uid = str(user_id)
+        async with self._lock:
+            targets = list(self.notification_sockets.get(uid, set()))
+        for ws in targets:
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                pass
 
     async def connect_doc(self, room_id: str, websocket: WebSocket, user_id: Optional[str] = None) -> None:
         await websocket.accept()

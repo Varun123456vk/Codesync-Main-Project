@@ -59,6 +59,7 @@ export const ChangesPage: React.FC = () => {
         debugApi.listSessions(projectId),
         filesApi.revisions(projectId),
       ]);
+      void projectsApi.recordOpen(projectId).catch(() => null);
       setProject(proj);
       setRevisions(revList);
 

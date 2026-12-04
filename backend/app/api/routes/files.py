@@ -25,6 +25,7 @@ from app.schemas.file import (
 )
 from app.debugging.docker_debug_manager import docker_debug_manager
 from app.services.collab_manager import collab_manager
+from app.services.workspace_events import record_activity
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["Files & Revisions"])
 
@@ -181,6 +182,14 @@ async def create_file(
             new_content=file_in.content,
             change_summary=f"Created {clean_path}",
         )
+    )
+    await record_activity(
+        db,
+        project_id=project_id,
+        actor_user_id=current_user.id,
+        event_type="file_created",
+        description=f"created {clean_path}",
+        meta={"file_path": clean_path},
     )
     await db.commit()
     await db.refresh(pf)
@@ -405,6 +414,14 @@ async def update_file(
             new_content=new_content,
             change_summary=summary,
         )
+    )
+    await record_activity(
+        db,
+        project_id=project_id,
+        actor_user_id=current_user.id,
+        event_type="file_updated",
+        description=summary.lower() if summary else f"updated {pf.path}",
+        meta={"file_path": pf.path, "revision": project.current_revision},
     )
     await db.commit()
     await db.refresh(pf)

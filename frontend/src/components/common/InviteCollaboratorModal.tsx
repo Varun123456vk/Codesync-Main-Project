@@ -88,12 +88,29 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
     }
   };
 
+  const handleRetryEmail = async () => {
+    if (!createdInv?.id || !activeProject?.id) return;
+    setSending(true);
+    setError(null);
+    try {
+      const updated = await projectsApi.resendInvitation(activeProject.id, createdInv.id);
+      setCreatedInv(updated);
+      onSent?.(updated);
+    } catch (err: any) {
+      setError(err?.response?.data?.detail || 'Retry failed.');
+    } finally {
+      setSending(false);
+    }
+  };
+
   const handleCopyLink = () => {
     if (!createdInv?.invite_url) return;
     navigator.clipboard?.writeText(createdInv.invite_url);
     setCopied(true);
     setTimeout(() => setCopied(false), 2200);
   };
+
+  const deliveryStatus = createdInv?.email_delivery_status || (createdInv?.email_dispatched ? 'sent' : 'not_configured');
 
   return (
     <Modal
@@ -105,17 +122,36 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
     >
       {createdInv ? (
         <div className="p-6 space-y-4">
-          <div className="p-4 rounded-[12px] bg-[#E8F3EB] border border-[#CBEAD2] text-[#24422E] space-y-1.5">
+          <div
+            className={`p-4 rounded-[12px] border space-y-1.5 ${
+              deliveryStatus === 'sent' || deliveryStatus === 'delivered'
+                ? 'bg-[#E8F3EB] border-[#CBEAD2] text-[#24422E]'
+                : deliveryStatus === 'failed'
+                ? 'bg-[#FDECEB] border-[#F4C7C3] text-[#8E2E29]'
+                : 'bg-[#FCF4E1] border-[#EAD7A7] text-[#7D5B20]'
+            }`}
+          >
             <div className="flex items-center gap-2 font-semibold text-[14px]">
               <Mail size={16} />
-              <span>Invitation Created (Pending Acceptance)</span>
+              <span>
+                {deliveryStatus === 'sent' || deliveryStatus === 'delivered'
+                  ? `Email Submitted (${(createdInv.email_provider || 'Email').toUpperCase()})`
+                  : deliveryStatus === 'failed'
+                  ? 'Invitation Saved — Email Delivery Failed'
+                  : 'Invitation Created — Email Provider Not Configured'}
+              </span>
             </div>
             <p className="text-[12.5px] leading-relaxed">
-              Sent for <strong>{createdInv.invited_email}</strong> as{' '}
+              Pending invitation created for <strong>{createdInv.invited_email}</strong> as{' '}
               <span className="capitalize font-semibold">{createdInv.assigned_role}</span> on{' '}
               <strong>{createdInv.project_name || activeProject?.name}</strong>.
               Access is granted only after the recipient explicitly accepts.
             </p>
+            {createdInv.email_delivery_error && deliveryStatus !== 'sent' && deliveryStatus !== 'delivered' && (
+              <p className="text-[11.5px] pt-1 font-medium">
+                Delivery detail: {createdInv.email_delivery_error}
+              </p>
+            )}
           </div>
 
           {createdInv.invite_url && (
@@ -136,14 +172,19 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
                 </SecondaryButton>
               </div>
               <p className="text-[11px] text-[#6F7169]">
-                {createdInv.email_dispatched
-                  ? 'Email notification dispatched. You can also share this single-use link directly.'
-                  : 'SMTP email delivery is not configured — share this single-use link directly with your collaborator.'}
+                {deliveryStatus === 'sent' || deliveryStatus === 'delivered'
+                  ? 'The invitation email has been accepted by the mail provider. You can also share this single-use link directly.'
+                  : 'Use the copyable single-use invitation link above, or retry email delivery once backend mail credentials are configured.'}
               </p>
             </div>
           )}
 
           <div className="flex items-center justify-end gap-2 pt-2">
+            {(deliveryStatus === 'failed' || deliveryStatus === 'not_configured') && (
+              <SecondaryButton type="button" onClick={handleRetryEmail} disabled={sending}>
+                {sending ? 'Retrying...' : 'Retry Email'}
+              </SecondaryButton>
+            )}
             <SecondaryButton
               type="button"
               onClick={() => {

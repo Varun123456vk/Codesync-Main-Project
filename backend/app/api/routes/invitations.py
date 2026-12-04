@@ -23,6 +23,7 @@ from app.schemas.project import (
     InvitationResponse,
 )
 from app.services.invitation_service import (
+    apply_delivery_result,
     build_invite_url,
     create_or_refresh_project_invitation,
     expire_if_needed,
@@ -30,6 +31,12 @@ from app.services.invitation_service import (
     hash_invitation_token,
     send_invitation_email,
     serialize_invitation,
+)
+from app.services.workspace_events import (
+    compute_effective_status,
+    create_notification,
+    push_notification_ws,
+    record_activity,
 )
 
 router = APIRouter(tags=["Workspace & Invitations"])
@@ -192,22 +199,58 @@ async def create_workspace_invitation(
         owner = o_res.scalar_one_or_none()
         owner_name = (owner.name or owner.username) if owner else None
 
-    inv, invite_url, dispatched = await create_or_refresh_project_invitation(
+    inv, invite_url, delivery = await create_or_refresh_project_invitation(
         project=project,
         invited_email_raw=str(invite_in.email),
         assigned_role=invite_in.role,
         invited_by_user=current_user,
         db=db,
     )
+    await db.flush()
+    pending_notif = None
+    target_user = (
+        await db.execute(select(User).where(func.lower(User.email) == inv.invited_email.lower()))
+    ).scalar_one_or_none()
+    proj_label = project.name if project else "CodeSync Workspace"
+    if project:
+        await record_activity(
+            db,
+            project_id=project.id,
+            actor_user_id=current_user.id,
+            target_user_id=target_user.id if target_user else None,
+            event_type="member_invited",
+            description=f"invited {inv.invited_email} as {inv.assigned_role.value.title()}",
+            meta={"invited_email": inv.invited_email, "role": inv.assigned_role.value},
+        )
+    if target_user:
+        pending_notif = await create_notification(
+            db,
+            recipient_user_id=target_user.id,
+            actor_user_id=current_user.id,
+            project_id=project.id if project else None,
+            invitation_id=inv.id,
+            event_type="project_invitation_received",
+            title="New Project Invitation",
+            description=f"You have been invited to join {proj_label} as {inv.assigned_role.value.title()}.",
+            action_url=f"/invitations/{inv.id}",
+            meta={"role": inv.assigned_role.value},
+        )
     await db.commit()
     await db.refresh(inv)
+    if pending_notif:
+        await push_notification_ws(
+            pending_notif,
+            actor_name=current_user.name or current_user.username,
+            project_name=proj_label,
+            invitation_status="pending",
+        )
     return serialize_invitation(
         inv,
         project_name=project.name if project else "Workspace",
         owner_name=owner_name,
         invited_by_name=current_user.name or current_user.username,
         invite_url=invite_url,
-        email_dispatched=dispatched,
+        email_dispatched=delivery.dispatched,
     )
 
 
@@ -251,35 +294,76 @@ async def accept_invitation(
         )
 
     now = datetime.now(timezone.utc)
+    project_obj: Optional[Project] = None
+    granted_role = inv.assigned_role
     if inv.project_id:
         proj_res = await db.execute(select(Project).where(Project.id == inv.project_id))
-        project = proj_res.scalar_one_or_none()
-        if not project:
+        project_obj = proj_res.scalar_one_or_none()
+        if not project_obj:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target project no longer exists")
         existing_res = await db.execute(
             select(ProjectMember).where(
-                ProjectMember.project_id == project.id,
+                ProjectMember.project_id == project_obj.id,
                 ProjectMember.user_id == current_user.id,
             )
         )
-        if not existing_res.scalar_one_or_none() and project.owner_id != current_user.id:
-            role_to_grant = (
+        if not existing_res.scalar_one_or_none() and project_obj.owner_id != current_user.id:
+            granted_role = (
                 MemberRole.EDITOR if inv.assigned_role == MemberRole.OWNER else inv.assigned_role
             )
             db.add(
                 ProjectMember(
-                    project_id=project.id,
+                    project_id=project_obj.id,
                     user_id=current_user.id,
-                    role=role_to_grant,
+                    role=granted_role,
                     invited_by=inv.invited_by,
                 )
             )
-        project.visibility = "shared"
+        project_obj.visibility = "shared"
 
     inv.status = "accepted"
     inv.accepted_at = now
     inv.invitation_token_hash = None  # Invalidate single-use token immediately
+
+    actor_name = current_user.name or current_user.username
+    proj_name = project_obj.name if project_obj else "CodeSync Workspace"
+    created_notifs = []
+    if project_obj:
+        await record_activity(
+            db,
+            project_id=project_obj.id,
+            actor_user_id=current_user.id,
+            event_type="invitation_accepted",
+            description=f"accepted the invitation and joined as {granted_role.value.title()}",
+            meta={"role": granted_role.value},
+        )
+    notify_targets = {inv.invited_by}
+    if project_obj and project_obj.owner_id:
+        notify_targets.add(project_obj.owner_id)
+    notify_targets.discard(current_user.id)
+    for recipient_id in notify_targets:
+        n = await create_notification(
+            db,
+            recipient_user_id=recipient_id,
+            actor_user_id=current_user.id,
+            project_id=project_obj.id if project_obj else None,
+            invitation_id=inv.id,
+            event_type="invitation_accepted",
+            title="Invitation Accepted",
+            description=f"{actor_name} accepted your invitation and joined {proj_name} as {granted_role.value.title()}.",
+            action_url=f"/projects/{project_obj.id}/ide" if project_obj else "/workspace/team",
+            meta={"role": granted_role.value},
+        )
+        created_notifs.append(n)
+
     await db.commit()
+    for n in created_notifs:
+        await push_notification_ws(
+            n,
+            actor_name=actor_name,
+            project_name=proj_name,
+            invitation_status="accepted",
+        )
     inv = await _get_invitation_or_404(inv.id, db)
     return serialize_invitation(inv)
 
@@ -307,7 +391,37 @@ async def decline_invitation(
         )
     inv.status = "declined"
     inv.invitation_token_hash = None
+    actor_name = current_user.name or current_user.username
+    proj_name = inv.project.name if inv.project else "CodeSync Workspace"
+    if inv.project_id:
+        await record_activity(
+            db,
+            project_id=inv.project_id,
+            actor_user_id=current_user.id,
+            event_type="invitation_declined",
+            description=f"declined the invitation to join as {inv.assigned_role.value.title()}",
+        )
+    dec_notif = None
+    if inv.invited_by and inv.invited_by != current_user.id:
+        dec_notif = await create_notification(
+            db,
+            recipient_user_id=inv.invited_by,
+            actor_user_id=current_user.id,
+            project_id=inv.project_id,
+            invitation_id=inv.id,
+            event_type="invitation_declined",
+            title="Invitation Declined",
+            description=f"{actor_name} declined the invitation to collaborate on {proj_name}.",
+            action_url="/workspace/team",
+        )
     await db.commit()
+    if dec_notif:
+        await push_notification_ws(
+            dec_notif,
+            actor_name=actor_name,
+            project_name=proj_name,
+            invitation_status="declined",
+        )
     inv = await _get_invitation_or_404(inv.id, db)
     return serialize_invitation(inv)
 
@@ -333,16 +447,17 @@ async def resend_invitation(
     inv.expires_at = datetime.now(timezone.utc) + timedelta(days=7)
     inv.invited_by = current_user.id
     invite_url = build_invite_url(raw_token)
-    dispatched = await send_invitation_email(
+    delivery = await send_invitation_email(
         inv.invited_email,
         inv.project.name if inv.project else "CodeSync Workspace",
         current_user.name or current_user.username,
         inv.assigned_role.value,
         invite_url,
     )
+    apply_delivery_result(inv, delivery)
     await db.commit()
     inv = await _get_invitation_or_404(inv.id, db)
-    return serialize_invitation(inv, invite_url=invite_url, email_dispatched=dispatched)
+    return serialize_invitation(inv, invite_url=invite_url, email_dispatched=delivery.dispatched)
 
 
 @router.post("/invitations/{invitation_id}/cancel", response_model=InvitationResponse)
@@ -359,6 +474,14 @@ async def cancel_invitation(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to revoke this invitation")
     inv.status = "revoked"
     inv.invitation_token_hash = None
+    if inv.project_id:
+        await record_activity(
+            db,
+            project_id=inv.project_id,
+            actor_user_id=current_user.id,
+            event_type="invitation_revoked",
+            description=f"revoked pending invitation for {inv.invited_email}",
+        )
     await db.commit()
     inv = await _get_invitation_or_404(inv.id, db)
     return serialize_invitation(inv)
@@ -397,7 +520,7 @@ async def get_workspace_team(
                     "username": u.username,
                     "email": u.email,
                     "role": pm.role.value,
-                    "status": u.status or "Online",
+                    "status": compute_effective_status(u),
                     "last_active": u.last_active.isoformat() if u.last_active else None,
                     "joined_at": u.created_at.isoformat() if u.created_at else None,
                     "projects": [],

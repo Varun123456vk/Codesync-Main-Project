@@ -1,5 +1,6 @@
 import { apiClient, getAccessToken, WS_BASE_URL } from './apiClient';
 import type {
+  ActivityEventItem,
   CodeChangeCheck,
   DebugSession,
   FileDiff,
@@ -18,14 +19,20 @@ import type {
   RunCodeResult,
   TeamMemberAggregate,
   User,
+  UserPreferences,
+  WorkspaceNotification,
 } from '../types';
 
 export { WS_BASE_URL, getAccessToken };
 
 export const authApi = {
   me: async () => (await apiClient.get<User>('/auth/me')).data,
-  updateProfile: async (payload: { full_name?: string; avatar_url?: string }) =>
-    (await apiClient.patch<User>('/auth/me', payload)).data,
+  updateProfile: async (payload: {
+    full_name?: string;
+    avatar_url?: string;
+    preferences?: UserPreferences;
+  }) => (await apiClient.patch<User>('/auth/me', payload)).data,
+  ping: async () => (await apiClient.post<{ status: string; last_active: string }>('/auth/ping')).data,
   logout: async () => {
     await apiClient.post('/auth/logout');
   },
@@ -49,6 +56,12 @@ export const projectsApi = {
   remove: async (projectId: string) => {
     await apiClient.delete(`/projects/${projectId}`);
   },
+  recordOpen: async (projectId: string) =>
+    (
+      await apiClient.post<{ project_id: string; last_accessed_at: string }>(
+        `/projects/${projectId}/open`
+      )
+    ).data,
   listMembers: async (projectId: string) =>
     (await apiClient.get<ProjectMember[]>(`/projects/${projectId}/members`)).data,
   listInvitations: async (projectId: string) =>
@@ -207,6 +220,17 @@ export const teamApi = {
     (await apiClient.post<Invitation>(`/invitations/${id}/resend`)).data,
   cancelInvitation: async (id: string) =>
     (await apiClient.post<Invitation>(`/invitations/${id}/cancel`)).data,
+  activity: async (params?: { project_id?: string; limit?: number }) =>
+    (await apiClient.get<ActivityEventItem[]>('/workspace/activity', { params })).data,
+};
+
+export const notificationsApi = {
+  list: async (limit = 40) =>
+    (await apiClient.get<WorkspaceNotification[]>('/notifications', { params: { limit } })).data,
+  markRead: async (notificationId: string) =>
+    (await apiClient.post<WorkspaceNotification>(`/notifications/${notificationId}/read`)).data,
+  markAllRead: async () =>
+    (await apiClient.post<{ status: string }>('/notifications/read-all')).data,
 };
 
 export const debugApi = {

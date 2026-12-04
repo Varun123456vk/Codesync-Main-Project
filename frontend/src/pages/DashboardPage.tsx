@@ -32,11 +32,13 @@ import { useAuth } from '../context/AuthContext';
 import { githubApi, projectsApi, teamApi } from '../services/api';
 import { isSupabaseConfigured } from '../lib/supabase';
 import type {
+  ActivityEventItem,
   GitHubConnectionStatus,
   GitHubRepository,
   Invitation,
   Project,
 } from '../types';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { InviteCollaboratorModal } from '../components/common/InviteCollaboratorModal';
 import { WorkspaceShell } from '../components/layout/WorkspaceShell';
 import { GitHubIcon } from '../components/common/GitHubIcon';
@@ -119,7 +121,10 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
   const [editSaving, setEditSaving] = useState(false);
   const [inviteProject, setInviteProject] = useState<Project | null>(null);
   const [incomingInvites, setIncomingInvites] = useState<Invitation[]>([]);
+  const [activityEvents, setActivityEvents] = useState<ActivityEventItem[]>([]);
   const [inviteActionId, setInviteActionId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
 
   // GitHub integration state
   const [ghConnection, setGhConnection] = useState<GitHubConnectionStatus>({
@@ -143,6 +148,8 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
     const f = searchParams.get('filter');
     if (f === 'mine' || f === 'shared' || f === 'recent') {
       setNavFilter(f);
+    } else {
+      setNavFilter('all');
     }
   }, [searchParams]);
 
@@ -172,10 +179,11 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
     setLoading(true);
     setProjectsError(null);
     try {
-      const [projs, teamData, myInvites] = await Promise.all([
+      const [projs, teamData, myInvites, actEvents] = await Promise.all([
         projectsApi.list(),
         teamApi.workspace(),
         teamApi.myInvitations().catch(() => [] as Invitation[]),
+        teamApi.activity({ limit: 6 }).catch(() => [] as ActivityEventItem[]),
       ]);
       setProjects(projs);
       setCollaboratorCount(teamData.members.length);
@@ -183,6 +191,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
         teamData.members.filter((m) => m.status === 'Online').length
       );
       setIncomingInvites(myInvites.filter((inv) => inv.status === 'pending'));
+      setActivityEvents(actEvents);
     } catch (err: any) {
       setProjectsError(
         err?.response?.data?.detail ||
@@ -246,10 +255,6 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
   const canInviteCollaborator = (p: Project) =>
     isOwnedProject(p) || p.user_role === 'admin';
 
-  const [recentCutoffMs] = useState<number>(
-    () => Date.now() - 7 * 24 * 60 * 60 * 1000
-  );
-
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return projects
@@ -258,9 +263,8 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
         if (navFilter === 'shared' && isOwnedProject(p)) {
           return false;
         }
-        if (navFilter === 'recent') {
-          const ts = new Date(p.updated_at).getTime();
-          if (ts < recentCutoffMs) return false;
+        if (navFilter === 'recent' && !p.last_accessed_at) {
+          return false;
         }
         if (statusFilter === 'active' && p.status !== 'active') return false;
         if (statusFilter === 'archived' && p.status !== 'archived') return false;
@@ -274,16 +278,22 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
           (p.github_full_name || '').toLowerCase().includes(q)
         );
       })
-      .sort((a, b) =>
-        sortBy === 'name'
+      .sort((a, b) => {
+        if (navFilter === 'recent') {
+          const at = a.last_accessed_at ? new Date(a.last_accessed_at).getTime() : 0;
+          const bt = b.last_accessed_at ? new Date(b.last_accessed_at).getTime() : 0;
+          return bt - at;
+        }
+        return sortBy === 'name'
           ? a.name.localeCompare(b.name)
-          : new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
-      );
+          : new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
+      });
   }, [projects, navFilter, statusFilter, searchQuery, sortBy, user?.id, user?.supabase_user_id]);
 
   const firstName = (user?.name || user?.username || 'Developer').split(/\s+/)[0];
   const myProjectsCount = projects.filter((p) => isOwnedProject(p)).length;
   const sharedWithMeCount = projects.filter((p) => !isOwnedProject(p)).length;
+  const recentProjectsCount = projects.filter((p) => Boolean(p.last_accessed_at)).length;
   const activeProjectsCount = projects.filter((p) => p.status === 'active').length;
   const sharedProjectsCount = projects.filter(
     (p) => p.visibility === 'shared' || !isOwnedProject(p)
@@ -446,16 +456,6 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
     }
   };
 
-  const recentActivity = useMemo(() => {
-    return projects.slice(0, 5).map((p) => ({
-      id: p.id,
-      actor: p.collaborators[0]?.name || firstName,
-      action: `updated ${p.name}`,
-      detail: `Rev ${p.current_revision} • ${p.programming_language}`,
-      time: formatRelativeTime(p.updated_at),
-    }));
-  }, [projects, firstName]);
-
   const handleToggleArchive = async (p: Project) => {
     setOpenMenuId(null);
     const nextStatus = p.status === 'active' ? 'archived' : 'active';
@@ -488,10 +488,21 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
     }
   };
 
-  const handleDeleteProject = async (p: Project) => {
+  const handleDeleteProject = (p: Project) => {
     setOpenMenuId(null);
-    await projectsApi.remove(p.id);
-    setProjects((prev) => prev.filter((x) => x.id !== p.id));
+    setDeleteTarget(p);
+  };
+
+  const confirmDeleteProject = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    try {
+      await projectsApi.remove(deleteTarget.id);
+      setProjects((prev) => prev.filter((x) => x.id !== deleteTarget.id));
+      setDeleteTarget(null);
+    } finally {
+      setDeleteBusy(false);
+    }
   };
 
   return (
@@ -500,11 +511,9 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
       onSearchChange={setSearchQuery}
       activeNav={navFilter === 'all' ? 'dashboard' : navFilter}
       onSelectFilter={(f) => setNavFilter(f)}
-      notifications={recentActivity.slice(0, 3).map((a) => ({
-        id: a.id,
-        title: `${a.actor} ${a.action}`,
-        time: a.time,
-      }))}
+      onNotificationEvent={() => {
+        void loadData();
+      }}
     >
       {/* Welcome Banner */}
       <section className="rounded-[18px] bg-gradient-to-r from-[#F5F1EA] via-[#EFEAE0] to-[#E9ECE6] border border-[#E6DED1] p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-5">
@@ -689,6 +698,17 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
             >
               Shared With Me ({sharedWithMeCount})
             </button>
+            <button
+              type="button"
+              onClick={() => setNavFilter('recent')}
+              className={`px-3.5 py-1.5 rounded-[10px] text-[12.5px] font-medium border transition-colors cursor-pointer ${
+                navFilter === 'recent'
+                  ? 'bg-[#4A7C59] text-white border-[#4A7C59]'
+                  : 'bg-white text-[#5C5E56] border-[#E6DED1] hover:bg-[#FAF6F0]'
+              }`}
+            >
+              Recent Projects ({recentProjectsCount})
+            </button>
           </div>
 
           {/* Toolbar */}
@@ -804,18 +824,28 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
           ) : filteredProjects.length === 0 ? (
             <div className="rounded-[14px] bg-white border border-[#E6DED1] p-10 text-center">
               <div className="text-[15px] font-semibold text-[#242821]">
-                No matching projects found
+                {navFilter === 'recent'
+                  ? 'No recently opened projects yet'
+                  : navFilter === 'shared'
+                  ? 'No shared projects yet'
+                  : 'No matching projects found'}
               </div>
               <p className="mt-1 text-[13px] text-[#6F7169]">
-                Try clearing your search filter or create a new project workspace.
+                {navFilter === 'recent'
+                  ? 'Projects appear here automatically once you open them in the IDE or debugger.'
+                  : navFilter === 'shared'
+                  ? 'Projects where you accept a collaborator invitation will appear under Shared With Me.'
+                  : 'Try clearing your search filter or create a new project workspace.'}
               </p>
-              <PrimaryButton
-                type="button"
-                onClick={() => setCreateOpen(true)}
-                className="mt-4"
-              >
-                <Plus size={15} /> Create New Project
-              </PrimaryButton>
+              {navFilter !== 'shared' && (
+                <PrimaryButton
+                  type="button"
+                  onClick={() => setCreateOpen(true)}
+                  className="mt-4"
+                >
+                  <Plus size={15} /> Create New Project
+                </PrimaryButton>
+              )}
             </div>
           ) : (
             <div
@@ -850,8 +880,26 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                               )}
                               {project.visibility}
                             </span>
+                            {!isOwnedProject(project) && project.owner_name && (
+                              <>
+                                <span>•</span>
+                                <span>Owner: {project.owner_name}</span>
+                              </>
+                            )}
+                            {project.user_role && (
+                              <>
+                                <span>•</span>
+                                <span className="capitalize font-medium text-[#4A7C59]">
+                                  Role: {project.user_role}
+                                </span>
+                              </>
+                            )}
                             <span>•</span>
-                            <span>{formatRelativeTime(project.updated_at)}</span>
+                            <span>
+                              {navFilter === 'recent' && project.last_accessed_at
+                                ? `Opened ${formatRelativeTime(project.last_accessed_at).replace('Updated ', '')}`
+                                : formatRelativeTime(project.updated_at)}
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -1047,25 +1095,25 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
             </div>
 
             <div className="space-y-3.5">
-              {recentActivity.length === 0 ? (
+              {activityEvents.length === 0 ? (
                 <div className="text-[12.5px] text-[#6F7169] py-4 text-center">
-                  No recent project activity yet.
+                  No team activity yet. Activity will appear here when members start collaborating.
                 </div>
               ) : (
-                recentActivity.map((item) => (
+                activityEvents.map((item) => (
                   <div
                     key={item.id}
-                    onClick={() => navigate(`/projects/${item.id}/ide`)}
+                    onClick={() => navigate(`/projects/${item.project_id}/ide`)}
                     className="flex items-start gap-2.5 cursor-pointer hover:bg-[#FAF6F0] p-1.5 -mx-1.5 rounded-lg transition-colors"
                   >
-                    <Avatar name={item.actor} size="xs" />
+                    <Avatar name={item.actor_name} size="xs" />
                     <div className="min-w-0">
                       <div className="text-[12.5px] text-[#242821] leading-snug">
-                        <span className="font-semibold">{item.actor}</span>{' '}
-                        <span className="text-[#4E5149]">{item.action}</span>
+                        <span className="font-semibold">{item.actor_name}</span>{' '}
+                        <span className="text-[#4E5149]">{item.description}</span>
                       </div>
                       <div className="text-[11px] text-[#8E9087] mt-0.5">
-                        {item.detail} • {item.time}
+                        {item.project_name} • {formatRelativeTime(item.created_at).replace('Updated ', '')}
                       </div>
                     </div>
                   </div>
@@ -1189,6 +1237,19 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          if (!deleteBusy) setDeleteTarget(null);
+        }}
+        onConfirm={confirmDeleteProject}
+        title="Delete Project Permanently"
+        description={`Delete "${deleteTarget?.name || 'this project'}" and remove all source files, snapshots, and memberships? This cannot be undone.`}
+        confirmLabel="Delete Project"
+        danger
+        busy={deleteBusy}
+      />
     </WorkspaceShell>
   );
 };

@@ -11,6 +11,8 @@ import { IdePage } from './pages/IdePage';
 import { DebugWorkspacePage } from './pages/DebugWorkspacePage';
 import { ChangesPage } from './pages/ChangesPage';
 import { InvitationAcceptPage } from './pages/InvitationAcceptPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { CodeSyncLogo } from './components/common/CodeSyncLogo';
 import { getRedirectFromSearch } from './utils/authRedirect';
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
@@ -19,8 +21,9 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
   const { isAuthenticated, loading, passwordRecoveryMode } = useAuth();
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#FAF6F0] text-[#6F7169] text-[14px]">
-        Loading CodeSync workspace...
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#FAF6F0] text-[#6F7169] text-[14px]">
+        <CodeSyncLogo size={38} />
+        <span>Loading CodeSync workspace...</span>
       </div>
     );
   }
@@ -97,6 +100,14 @@ export function App() {
             element={
               <ProtectedRoute>
                 <TeamWorkspacePage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/settings"
+            element={
+              <ProtectedRoute>
+                <SettingsPage />
               </ProtectedRoute>
             }
           />

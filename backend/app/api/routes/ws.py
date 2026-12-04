@@ -23,9 +23,11 @@ from app.debugging.schemas import (
     StartDebugCommand,
 )
 from app.models.file import ProjectFile, FileSnapshot, compute_sha256
+from app.models.project import Project
 from app.models.revision import YjsDocumentState
 from app.models.user import MemberRole, ProjectMember
 from app.services.collab_manager import collab_manager
+from app.services.workspace_events import record_activity
 
 router = APIRouter(tags=["WebSocket Collaboration"])
 logger = logging.getLogger("codesync.ws")
@@ -345,6 +347,15 @@ async def project_events_ws(
                         effective_content = live_text if live_text is not None else f.content
                         proj_files.append((f.path, effective_content))
                         file_records.append((str(f.id), f.path, effective_content))
+                    await record_activity(
+                        db,
+                        project_id=project_uuid,
+                        actor_user_id=user_uuid,
+                        event_type="debug_started",
+                        description=f"started debugging {cmd.entry_file}",
+                        meta={"entry_file": cmd.entry_file},
+                    )
+                    await db.commit()
 
                 await docker_debug_manager.start_session(
                     project_id=project_id,
@@ -404,6 +415,15 @@ async def project_events_ws(
                         effective_content = live_text if live_text is not None else f.content
                         proj_files.append((f.path, effective_content))
                         file_records.append((str(f.id), f.path, effective_content))
+                    await record_activity(
+                        db,
+                        project_id=project_uuid,
+                        actor_user_id=user_uuid,
+                        event_type="debug_restarted",
+                        description=f"restarted debugging {rcmd.entry_file}",
+                        meta={"entry_file": rcmd.entry_file},
+                    )
+                    await db.commit()
 
                 await docker_debug_manager.restart_session(
                     project_id=project_id,
@@ -534,3 +554,56 @@ async def project_events_ws(
             await docker_debug_manager.handle_owner_disconnect(
                 project_id, str(user_uuid)
             )
+
+
+@router.websocket("/ws/notifications")
+async def user_notifications_ws(
+    websocket: WebSocket,
+    token: str = Query(default=""),
+):
+    """Authenticated user-level WebSocket for real-time bell notifications & online presence."""
+    if not token:
+        await websocket.close(code=4401)
+        return
+
+    try:
+        identity = await verify_supabase_token(token)
+        async with AsyncSessionLocal() as db:
+            from datetime import datetime, timezone
+
+            user = await provision_or_sync_user(identity, db)
+            user.status = "Online"
+            user.last_active = datetime.now(timezone.utc)
+            await db.commit()
+            user_id = user.id
+    except Exception:
+        await websocket.close(code=4401)
+        return
+
+    await collab_manager.connect_user_notifications(str(user_id), websocket)
+    try:
+        while True:
+            data = await websocket.receive_json()
+            if isinstance(data, dict) and data.get("type") == "ping":
+                from datetime import datetime, timezone
+                from app.models.user import User
+
+                async with AsyncSessionLocal() as db:
+                    u = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+                    if u:
+                        u.status = "Online"
+                        u.last_active = datetime.now(timezone.utc)
+                        await db.commit()
+                await websocket.send_json({"type": "pong", "ts": data.get("ts")})
+    except WebSocketDisconnect:
+        await collab_manager.disconnect_user_notifications(str(user_id), websocket)
+        async with AsyncSessionLocal() as db:
+            from datetime import datetime, timezone
+            from app.models.user import User
+
+            if not collab_manager.is_user_online(str(user_id)):
+                u = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+                if u:
+                    u.status = "Offline"
+                    u.last_active = datetime.now(timezone.utc)
+                    await db.commit()

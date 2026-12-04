@@ -242,5 +242,23 @@
 - **Backend pytest (`.\venv\Scripts\pytest.exe -v`)**: `21 passed, 2 skipped, 1 warning in 78.04s` (`test_owner_access_control.py`: 2 passed).
 - **Frontend (`npm.cmd test -- --run; npm.cmd run lint; npm.cmd run build`)**: Vitest `3 passed (3)`; `oxlint` `0 errors` (`30 warnings` across 39 files); `tsc -b && vite build` `2846` modules built in `10.66s`.
 
+---
+
+## Navigation, Gmail/Email Delivery, Notification Bell, Settings & Team Management Fix
+
+### Architectural Decisions
+1. **Persistent Workspace Events & Real-Time Bell Notifications**:
+   - Added `notifications`, `activity_events`, `project_recent_access`, `users.preferences`, and `project_invitations` delivery columns (Alembic revision `b4d9f1c2e780`).
+   - Added user-level `/ws/notifications` WebSocket push + `ping` presence TTL checks (`compute_effective_status`) so online counts accurately drop when users disconnect or log out instead of remaining stuck `"Online"`.
+2. **Transational Email Dispatch Tracking**:
+   - Upgraded `invitation_service.py` to support Resend HTTPS API (`RESEND_API_KEY`) and SMTP (`SMTP_HOST`) with clean HTML/text invitation formatting, honest `email_delivery_status` (`sent` / `delivered` / `failed` / `bounced` / `not_configured`), error propagation, and `/api/webhooks/resend` updates.
+3. **Settings, Recent Projects & Team Actions UI**:
+   - Prevented `provision_or_sync_user` from overwriting saved custom `full_name`/`avatar_url` values with stale JWT metadata, added `/settings` (`SettingsPage.tsx`), wired per-user `POST /api/projects/{id}/open` tracking, added Dashboard Delete confirmation, and added member row Actions (`View Profile`, `Change Role`, `Manage Project Access`, `Remove Member`) plus real `activity_events` feed & `View All` modal in `TeamWorkspacePage.tsx`.
+
+### Verification Runs
+- **Backend pytest (`.\venv\Scripts\pytest.exe -v --tb=short`)**: `22 passed, 2 skipped, 1 warning in 107.13s` (`test_nav_notif_activity_email.py`: 1 passed).
+- **Frontend (`npm.cmd test -- --run; npm.cmd run lint; npm.cmd run build`)**: Vitest `3 passed (3)`; `oxlint` `0 errors` (`32 warnings` across 40 files); `tsc -b && vite build` `2847` modules built in `6.42s`.
+- **Playwright Chrome E2E (`npm.cmd run test:e2e`)**: `1 passed, 1 credential-gated skipped`.
+
 
 
