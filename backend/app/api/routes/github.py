@@ -11,13 +11,16 @@ from app.db.database import get_db
 from app.integrations.github_service import (
     disconnect_github_account,
     get_github_connection_status,
+    get_github_import_job,
     import_github_repository,
     list_user_github_repositories,
+    start_github_import_job,
     sync_user_github_repositories,
 )
 from app.models.user import User
 from app.schemas.github import (
     GitHubConnectionStatusResponse,
+    GitHubImportProgressResponse,
     GitHubImportRequest,
     GitHubImportResponse,
     GitHubRepositoryResponse,
@@ -121,6 +124,39 @@ async def import_repository(
         provider_token=token,
         custom_project_name=payload.project_name if payload else None,
     )
+
+
+@router.post(
+    "/repositories/{repository_id}/import/start",
+    response_model=GitHubImportProgressResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def start_import_repository_job(
+    repository_id: str,
+    request: Request,
+    payload: Optional[GitHubImportRequest] = Body(default=None),
+    x_github_token: Optional[str] = Header(default=None, alias="X-GitHub-Token"),
+    current_user: User = Depends(get_current_user),
+):
+    """Start a tracked background GitHub repository import job returning real progress."""
+    token = (payload.provider_token if payload else None) or x_github_token
+    if token:
+        _require_https_for_tokens_in_production(request)
+    return await start_github_import_job(
+        repository_id=repository_id,
+        current_user=current_user,
+        provider_token=token,
+        custom_project_name=payload.project_name if payload else None,
+    )
+
+
+@router.get("/imports/{job_id}", response_model=GitHubImportProgressResponse)
+async def fetch_import_progress(
+    job_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    """Fetch live progress stages and counts for a GitHub import job."""
+    return get_github_import_job(job_id=job_id, current_user=current_user)
 
 
 @router.get("/status", response_model=GitHubConnectionStatusResponse)

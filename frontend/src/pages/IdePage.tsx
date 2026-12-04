@@ -1,14 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowDownToLine,
   ArrowUpFromLine,
   Bug,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CornerDownRight,
   Keyboard,
   Lock,
+  Maximize2,
+  Minimize2,
   Moon,
   PanelRight,
   Pause,
@@ -43,6 +48,7 @@ import type {
   CodeChangedNotification,
   CodeChangeCheck,
   DebugSession,
+  DiagnosticItem,
   Project,
   ProjectFile,
   ProjectRun,
@@ -82,6 +88,85 @@ interface PresenceUser {
   color: string;
 }
 
+interface TerminalEntry {
+  id: string;
+  kind: 'cmd' | 'stdout' | 'stderr' | 'info' | 'error';
+  text: string;
+}
+
+interface OutputRunRecord {
+  id: string;
+  command: string;
+  status: 'running' | 'completed' | 'failed' | 'timed_out' | 'stopped' | 'blocked';
+  exitCode: number | null;
+  timestamp: string;
+  durationMs?: number;
+  stdout: string;
+  stderr: string;
+  note?: string;
+}
+
+function parseRuntimeDiagnostics(stderr: string, fallbackPath: string): DiagnosticItem[] {
+  const items: DiagnosticItem[] = [];
+  if (!stderr.trim()) return items;
+  const lines = stderr.replace(/\r\n/g, '\n').split('\n');
+
+  // Python traceback match: File ".../foo.py", line 12
+  for (let i = 0; i < lines.length; i++) {
+    const pyMatch = lines[i].match(/File "([^"]+)", line (\d+)/);
+    if (pyMatch) {
+      let msg = lines[lines.length - 1]?.trim() || 'Python error';
+      for (let j = i + 1; j < lines.length; j++) {
+        if (/^[A-Za-z_]*Error:|SyntaxError:|IndentationError:/.test(lines[j].trim())) {
+          msg = lines[j].trim();
+          break;
+        }
+      }
+      const rawFile = pyMatch[1].replace(/\\/g, '/');
+      const wsIdx = rawFile.indexOf('/workspace/');
+      const rel = wsIdx >= 0 ? rawFile.slice(wsIdx + '/workspace/'.length) : fallbackPath;
+      items.push({
+        file_path: rel || fallbackPath,
+        line: Math.max(1, parseInt(pyMatch[2], 10)),
+        column: 1,
+        severity: 'error',
+        message: msg,
+        source: 'python',
+      });
+    }
+  }
+
+  // Node.js match: .../file.js:12 or file.js:12:4
+  if (items.length === 0) {
+    for (let i = 0; i < lines.length; i++) {
+      const nodeMatch = lines[i].match(/([^:\s/\\][^:\s]*\.(?:js|mjs|cjs|ts|tsx)):(\d+)(?::(\d+))?/);
+      if (nodeMatch) {
+        let msg = 'Runtime/Syntax error';
+        for (let j = i + 1; j < lines.length; j++) {
+          const trimmed = lines[j].trim();
+          if (/SyntaxError:|ReferenceError:|TypeError:|Error:/.test(trimmed)) {
+            msg = trimmed;
+            break;
+          }
+        }
+        const rawPath = nodeMatch[1].replace(/\\/g, '/');
+        const rel = rawPath.includes('/') && rawPath.startsWith('/') ? fallbackPath : rawPath;
+        items.push({
+          file_path: rel || fallbackPath,
+          line: Math.max(1, parseInt(nodeMatch[2], 10)),
+          column: Math.max(1, parseInt(nodeMatch[3] || '1', 10)),
+          severity: 'error',
+          message: msg,
+          source: 'node',
+        });
+        break;
+      }
+    }
+  }
+
+  return items;
+}
+
 export const IdePage: React.FC = () => {
   const { projectId = '' } = useParams<{ projectId: string }>();
   const { user } = useAuth();
@@ -106,12 +191,38 @@ export const IdePage: React.FC = () => {
   });
 
   const [bottomTab, setBottomTab] = useState<'terminal' | 'output' | 'problems' | 'debug'>('terminal');
-  const [terminalLogs, setTerminalLogs] = useState<string[]>([
-    'Execution runner ready. Python (.py) uses Isolated Python; Node.js (.js) uses Docker Sandbox.',
+  const [terminalEntries, setTerminalEntries] = useState<TerminalEntry[]>([
+    {
+      id: 'init-term',
+      kind: 'info',
+      text: 'CodeSync Workspace Terminal ready (/workspace). Type "help", "ls", "pwd", "python ...", or "node ...".',
+    },
   ]);
-  const [outputLogs, setOutputLogs] = useState<string[]>([
-    'Workspace sync initialized.',
-  ]);
+  const [terminalCwd, setTerminalCwd] = useState('/workspace');
+  const [terminalCmd, setTerminalCmd] = useState('');
+  const [terminalHistory, setTerminalHistory] = useState<string[]>([]);
+  const [, setHistoryIdx] = useState<number>(-1);
+  const [terminalRunning, setTerminalRunning] = useState(false);
+  const terminalWsRef = useRef<WebSocket | null>(null);
+  const terminalEndRef = useRef<HTMLDivElement | null>(null);
+
+  const [outputRuns, setOutputRuns] = useState<OutputRunRecord[]>([]);
+  const [syntaxDiagnostics, setSyntaxDiagnostics] = useState<DiagnosticItem[]>([]);
+  const [runtimeDiagnostics, setRuntimeDiagnostics] = useState<DiagnosticItem[]>([]);
+  const [jumpToLine, setJumpToLine] = useState<{
+    fileId: string;
+    line: number;
+    column?: number;
+    nonce: number;
+  } | null>(null);
+  const [bottomPanelHeight, setBottomPanelHeight] = useState<number>(210);
+  const [bottomCollapsed, setBottomCollapsed] = useState(false);
+  const [bottomExpanded, setBottomExpanded] = useState(false);
+  const [refreshingExplorer, setRefreshingExplorer] = useState(false);
+  const [binaryPreviewUrl, setBinaryPreviewUrl] = useState<string | null>(null);
+  const [debugEvalInput, setDebugEvalInput] = useState('');
+  const [debugEvalBusy, setDebugEvalBusy] = useState(false);
+  const dockerAvailableRef = useRef<boolean | null>(null);
   const [mobileExplorerOpen, setMobileExplorerOpen] = useState(false);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [workspaceLoading, setWorkspaceLoading] = useState(true);
@@ -197,13 +308,17 @@ export const IdePage: React.FC = () => {
         }
       }
 
-      if (fileList.length > 0 && !activeFileId) {
+      const nonFolders = fileList.filter((f) => f.file_type !== 'folder');
+      if (nonFolders.length > 0 && !activeFileId) {
         const preferred =
-          fileList.find((f) => f.path.endsWith('app.py')) ||
-          fileList.find((f) => f.path.endsWith('main.py')) ||
-          fileList[0];
+          nonFolders.find((f) => f.path.endsWith('app.py')) ||
+          nonFolders.find((f) => f.path.endsWith('main.py')) ||
+          nonFolders.find((f) => f.path.endsWith('src/App.tsx')) ||
+          nonFolders.find((f) => f.path.endsWith('index.ts')) ||
+          nonFolders.find((f) => f.path.endsWith('index.js')) ||
+          nonFolders[0];
         setActiveFileId(preferred.id);
-        setOpenTabIds(fileList.slice(0, 4).map((f) => f.id));
+        setOpenTabIds(nonFolders.slice(0, 4).map((f) => f.id));
       }
     } catch (err: any) {
       setWorkspaceError(
@@ -283,7 +398,14 @@ export const IdePage: React.FC = () => {
           }
           if (msg.type === 'presence' && Array.isArray(msg.collaborators)) {
             setPresence(msg.collaborators);
-          } else if (msg.type === 'revision_updated') {
+          } else if (
+            msg.type === 'revision_updated' ||
+            msg.type === 'file_created' ||
+            msg.type === 'folder_created' ||
+            msg.type === 'file_renamed' ||
+            msg.type === 'file_deleted' ||
+            msg.type === 'folder_deleted'
+          ) {
             const [revList, proj, fileList] = await Promise.all([
               filesApi.revisions(projectId),
               projectsApi.get(projectId),
@@ -292,10 +414,14 @@ export const IdePage: React.FC = () => {
             setRevisions(revList);
             setProject(proj);
             setFiles(fileList);
-            setOutputLogs((prev) => [
-              ...prev,
-              `[sync] ${msg.updated_by || 'Collaborator'} saved ${msg.file_path || 'file'} (Rev ${msg.revision})`,
-            ]);
+            if (msg.type === 'file_deleted' || msg.type === 'folder_deleted') {
+              const validIds = new Set(fileList.map((f) => f.id));
+              setOpenTabIds((prev) => prev.filter((id) => validIds.has(id)));
+              if (activeFileId && !validIds.has(activeFileId)) {
+                const fallback = fileList.find((f) => f.file_type !== 'folder') || null;
+                setActiveFileId(fallback?.id || null);
+              }
+            }
             if (activeDebug) {
               const chk = await debugApi.revisionStatus(activeDebug.id);
               setRevCheck(chk);
@@ -541,9 +667,150 @@ export const IdePage: React.FC = () => {
   }, [projectId, activeDebug?.id]);
 
   const activeFile = useMemo(
-    () => files.find((f) => f.id === activeFileId) || files[0] || null,
+    () =>
+      files.find((f) => f.id === activeFileId && f.file_type !== 'folder') ||
+      files.find((f) => f.file_type !== 'folder') ||
+      null,
     [files, activeFileId]
   );
+
+  // Load binary asset preview URL when selecting binary files
+  useEffect(() => {
+    let revokedUrl: string | null = null;
+    let cancelled = false;
+    if (!activeFile || activeFile.file_type !== 'binary') {
+      setBinaryPreviewUrl(null);
+      return;
+    }
+    filesApi
+      .fetchRawBlob(projectId, activeFile.id)
+      .then((blob) => {
+        if (cancelled) return;
+        revokedUrl = URL.createObjectURL(blob);
+        setBinaryPreviewUrl(revokedUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setBinaryPreviewUrl(null);
+      });
+    return () => {
+      cancelled = true;
+      if (revokedUrl) URL.revokeObjectURL(revokedUrl);
+    };
+  }, [projectId, activeFile?.id, activeFile?.file_type]);
+
+  // Run syntax diagnostics on active text file when loaded or updated
+  const refreshDiagnosticsForFile = async (file: ProjectFile, overrideContent?: string) => {
+    if (file.file_type && file.file_type !== 'text') return;
+    try {
+      const res = await filesApi.diagnostics(projectId, {
+        file_id: file.id,
+        content: overrideContent ?? draftContents[file.id] ?? file.content,
+      });
+      setSyntaxDiagnostics((prev) => [
+        ...prev.filter((d) => d.file_path !== file.path),
+        ...res.diagnostics,
+      ]);
+    } catch {
+      // non-fatal
+    }
+  };
+
+  useEffect(() => {
+    if (activeFile && (!activeFile.file_type || activeFile.file_type === 'text')) {
+      void refreshDiagnosticsForFile(activeFile);
+    }
+  }, [activeFile?.id]);
+
+  // Auto-scroll workspace terminal when output arrives
+  useEffect(() => {
+    if (bottomTab === 'terminal') {
+      terminalEndRef.current?.scrollIntoView({ behavior: 'auto' });
+    }
+  }, [terminalEntries, bottomTab]);
+
+  // Connect interactive sandboxed terminal WebSocket for non-viewers
+  useEffect(() => {
+    if (!projectId || !project || project.user_role === 'viewer') return;
+    let active = true;
+    let ws: WebSocket | null = null;
+
+    const connectTerm = async () => {
+      const token = await getAccessToken();
+      if (!active || !token) return;
+      ws = new WebSocket(
+        `${WS_BASE_URL}/ws/projects/${projectId}/terminal?token=${encodeURIComponent(token)}`
+      );
+      terminalWsRef.current = ws;
+
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.type === 'ready' && msg.cwd) {
+            setTerminalCwd(msg.cwd);
+          } else if (msg.type === 'cwd' && msg.cwd) {
+            setTerminalCwd(msg.cwd);
+          } else if (msg.type === 'clear') {
+            setTerminalEntries([]);
+          } else if (msg.type === 'stdout' && msg.data) {
+            const lines = String(msg.data).replace(/\r\n/g, '\n').split('\n');
+            if (lines[lines.length - 1] === '') lines.pop();
+            setTerminalEntries((prev) => [
+              ...prev.slice(-400),
+              ...lines.map((text, idx) => ({
+                id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+                kind: 'stdout' as const,
+                text,
+              })),
+            ]);
+          } else if (msg.type === 'stderr' && msg.data) {
+            const lines = String(msg.data).replace(/\r\n/g, '\n').split('\n');
+            if (lines[lines.length - 1] === '') lines.pop();
+            setTerminalEntries((prev) => [
+              ...prev.slice(-400),
+              ...lines.map((text, idx) => ({
+                id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+                kind: 'stderr' as const,
+                text,
+              })),
+            ]);
+          } else if (msg.type === 'exit') {
+            setTerminalRunning(false);
+            if (msg.cwd) setTerminalCwd(msg.cwd);
+            const code = msg.exit_code;
+            const statusText = msg.stopped
+              ? '[stopped] Process terminated by user.'
+              : msg.timed_out
+              ? `[timeout] Timed out (${Math.round(msg.duration_ms || 0)}ms).`
+              : `Process exited with code ${code} (${Math.round(msg.duration_ms || 0)}ms)`;
+            setTerminalEntries((prev) => [
+              ...prev.slice(-400),
+              {
+                id: `${Date.now()}-exit`,
+                kind: code === 0 ? 'info' : 'error',
+                text: statusText,
+              },
+            ]);
+            // Refresh Explorer quietly in case command (mkdir/touch/npm) changed files
+            void filesApi.list(projectId).then(setFiles).catch(() => null);
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      };
+
+      ws.onclose = () => {
+        if (terminalWsRef.current === ws) terminalWsRef.current = null;
+        setTerminalRunning(false);
+      };
+    };
+
+    void connectTerm();
+    return () => {
+      active = false;
+      ws?.close();
+      if (terminalWsRef.current === ws) terminalWsRef.current = null;
+    };
+  }, [projectId, project?.user_role]);
 
   useEffect(() => {
     if (activeFile && projectWsRef.current?.readyState === WebSocket.OPEN) {
@@ -617,6 +884,7 @@ export const IdePage: React.FC = () => {
       ]);
       setProject(proj);
       setRevisions(revList);
+      await refreshDiagnosticsForFile(updated, content);
       if (activeDebug) {
         const chk = await debugApi.revisionStatus(activeDebug.id);
         setRevCheck(chk);
@@ -756,61 +1024,210 @@ export const IdePage: React.FC = () => {
     };
   }, []);
 
-  const inferRunLanguage = (path: string): string => {
+  const inferRunLanguage = (path: string): { supported: boolean; lang: string; reason?: string } => {
     const lower = path.toLowerCase();
-    if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
-      return 'nodejs';
+    if (
+      lower.endsWith('.md') ||
+      lower.endsWith('.mdx') ||
+      lower.endsWith('.markdown') ||
+      lower.endsWith('.txt') ||
+      lower.endsWith('.rst')
+    ) {
+      return {
+        supported: false,
+        lang: 'documentation',
+        reason: 'This file is documentation and cannot be executed.',
+      };
     }
-    if (lower.endsWith('.py')) return 'python';
-    return activeFile?.language || 'nodejs';
+    if (lower.endsWith('.py')) return { supported: true, lang: 'python' };
+    if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+      return { supported: true, lang: 'nodejs' };
+    }
+    return {
+      supported: false,
+      lang: activeFile?.language || 'plaintext',
+      reason: `Cannot execute "${path}": select an executable Python (.py) or JavaScript (.js) file.`,
+    };
+  };
+
+  const appendOutputRun = (record: OutputRunRecord) => {
+    setOutputRuns((prev) => [record, ...prev.slice(0, 29)]);
   };
 
   const handleRunCode = async () => {
     if (!activeFile) return;
+
+    if (activeFile.file_type === 'binary') {
+      const msg = `Cannot execute binary asset "${activeFile.path}".`;
+      appendOutputRun({
+        id: `${Date.now()}`,
+        command: activeFile.path,
+        status: 'blocked',
+        exitCode: null,
+        timestamp: new Date().toLocaleTimeString(),
+        stdout: '',
+        stderr: msg,
+      });
+      setToast(msg);
+      setTimeout(() => setToast(null), 3200);
+      setBottomTab('output');
+      setBottomCollapsed(false);
+      return;
+    }
+
+    const detected = inferRunLanguage(activeFile.path);
+    if (!detected.supported) {
+      const msg = detected.reason || 'This file cannot be executed.';
+      appendOutputRun({
+        id: `${Date.now()}`,
+        command: activeFile.path,
+        status: 'blocked',
+        exitCode: null,
+        timestamp: new Date().toLocaleTimeString(),
+        stdout: '',
+        stderr: msg,
+        note: 'Execution blocked by file language validation.',
+      });
+      setToast(msg);
+      setTimeout(() => setToast(null), 3200);
+      setBottomTab('output');
+      setBottomCollapsed(false);
+      return;
+    }
+
     if (dirtyFileIds.has(activeFile.id)) {
       await handleSaveFile();
     }
     runWsRef.current?.close();
     runWsRef.current = null;
 
-    const lang = inferRunLanguage(activeFile.path);
+    await refreshDiagnosticsForFile(activeFile);
     setRunning(true);
-    setBottomTab('terminal');
+    setBottomCollapsed(false);
+    setBottomTab('output');
+    const startedAt = new Date().toLocaleTimeString();
 
-    if (lang === 'python') {
+    if (detected.lang === 'python') {
       setRunStatus('running');
-      setTerminalLogs([
-        `$ python ${activeFile.path}`,
-        '[isolated-python] Running file in stripped-env temporary workspace...',
+      const runCmd = `python ${activeFile.path}`;
+      setTerminalEntries((prev) => [
+        ...prev,
+        { id: `${Date.now()}-c`, kind: 'cmd', text: `${terminalCwd} $ ${runCmd}` },
       ]);
       try {
         const res = await debugApi.run(projectId, activeFile.id);
-        const nextLines: string[] = [`$ python ${activeFile.path}`];
+        const statusVal = res.timed_out
+          ? 'timed_out'
+          : res.exit_code === 0
+          ? 'completed'
+          : 'failed';
+        setRunStatus(statusVal);
+        appendOutputRun({
+          id: `${Date.now()}`,
+          command: runCmd,
+          status: statusVal,
+          exitCode: res.exit_code,
+          timestamp: startedAt,
+          durationMs: res.execution_ms,
+          stdout: res.stdout || '',
+          stderr: res.stderr || '',
+        });
         if (res.stdout) {
-          nextLines.push(
-            ...res.stdout.replace(/\r\n/g, '\n').split('\n').filter(Boolean)
-          );
+          setTerminalEntries((prev) => [
+            ...prev,
+            { id: `${Date.now()}-o`, kind: 'stdout', text: res.stdout.trimEnd() },
+          ]);
         }
         if (res.stderr) {
-          nextLines.push(
-            ...res.stderr
-              .replace(/\r\n/g, '\n')
-              .split('\n')
-              .filter(Boolean)
-              .map((l) => `[stderr] ${l}`)
-          );
+          setTerminalEntries((prev) => [
+            ...prev,
+            { id: `${Date.now()}-e`, kind: 'stderr', text: res.stderr.trimEnd() },
+          ]);
         }
-        nextLines.push(
-          res.timed_out
-            ? `[timeout] Process timed out after ${res.execution_ms}ms.`
-            : `Process exited with code ${res.exit_code} (${res.execution_ms}ms)`
-        );
-        setTerminalLogs(nextLines);
-        setRunStatus(res.timed_out ? 'timed_out' : res.exit_code === 0 ? 'completed' : 'failed');
+        const parsedErrs = parseRuntimeDiagnostics(res.stderr || '', activeFile.path);
+        setRuntimeDiagnostics(parsedErrs);
       } catch (err: any) {
         const msg = err?.response?.data?.detail || 'Python execution failed.';
         setRunStatus('failed');
-        setTerminalLogs([`$ python ${activeFile.path}`, `[error] ${msg}`]);
+        appendOutputRun({
+          id: `${Date.now()}`,
+          command: runCmd,
+          status: 'failed',
+          exitCode: -1,
+          timestamp: startedAt,
+          stdout: '',
+          stderr: msg,
+        });
+        setRuntimeDiagnostics(parseRuntimeDiagnostics(msg, activeFile.path));
+      } finally {
+        setRunning(false);
+      }
+      return;
+    }
+
+    // Node.js execution: use Docker container runner when Docker is available,
+    // otherwise use isolated stripped-env Node subprocess in the project workspace.
+    if (dockerAvailableRef.current === null) {
+      try {
+        const st = await runsApi.runtimeStatus();
+        dockerAvailableRef.current = st.docker_available;
+      } catch {
+        dockerAvailableRef.current = false;
+      }
+    }
+
+    const nodeCmd = `node "${activeFile.path}"`;
+    if (!dockerAvailableRef.current) {
+      setRunStatus('running');
+      setTerminalEntries((prev) => [
+        ...prev,
+        { id: `${Date.now()}-nc`, kind: 'cmd', text: `${terminalCwd} $ ${nodeCmd}` },
+      ]);
+      try {
+        const res = await runsApi.execCommand(projectId, nodeCmd, undefined, 20);
+        const stVal = res.timed_out
+          ? 'timed_out'
+          : res.stopped
+          ? 'stopped'
+          : res.exit_code === 0
+          ? 'completed'
+          : 'failed';
+        setRunStatus(stVal);
+        appendOutputRun({
+          id: `${Date.now()}`,
+          command: nodeCmd,
+          status: stVal,
+          exitCode: res.exit_code,
+          timestamp: startedAt,
+          durationMs: res.duration_ms,
+          stdout: res.stdout || '',
+          stderr: res.stderr || '',
+        });
+        if (res.stdout) {
+          setTerminalEntries((prev) => [
+            ...prev,
+            { id: `${Date.now()}-no`, kind: 'stdout', text: res.stdout.trimEnd() },
+          ]);
+        }
+        if (res.stderr) {
+          setTerminalEntries((prev) => [
+            ...prev,
+            { id: `${Date.now()}-ne`, kind: 'stderr', text: res.stderr.trimEnd() },
+          ]);
+        }
+        setRuntimeDiagnostics(parseRuntimeDiagnostics(res.stderr || '', activeFile.path));
+      } catch (err: any) {
+        const msg = err?.response?.data?.detail || 'Node.js execution failed.';
+        setRunStatus('failed');
+        appendOutputRun({
+          id: `${Date.now()}`,
+          command: nodeCmd,
+          status: 'failed',
+          exitCode: -1,
+          timestamp: startedAt,
+          stdout: '',
+          stderr: msg,
+        });
       } finally {
         setRunning(false);
       }
@@ -818,13 +1235,18 @@ export const IdePage: React.FC = () => {
     }
 
     setRunStatus('queued');
-    setTerminalLogs([`$ node ${activeFile.path}`, '[sandbox] Queuing Docker execution...']);
+    setTerminalEntries((prev) => [
+      ...prev,
+      { id: `${Date.now()}-dc`, kind: 'cmd', text: `${terminalCwd} $ ${nodeCmd}` },
+    ]);
 
     try {
-      const run = await runsApi.start(projectId, activeFile.path, lang, 10);
+      const run = await runsApi.start(projectId, activeFile.path, 'nodejs', 10);
       setActiveRun(run);
       setRunStatus(run.status);
 
+      let accOut = '';
+      let accErr = '';
       const token = await getAccessToken();
       const ws = new WebSocket(
         `${WS_BASE_URL}/ws/runs/${run.run_id}?token=${encodeURIComponent(token || '')}`
@@ -835,44 +1257,69 @@ export const IdePage: React.FC = () => {
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === 'stdout' && msg.data) {
-            const lines = String(msg.data).replace(/\r\n/g, '\n').split('\n').filter(Boolean);
-            setTerminalLogs((prev) => [...prev, ...lines]);
+            accOut += String(msg.data);
           } else if (msg.type === 'stderr' && msg.data) {
-            const lines = String(msg.data)
-              .replace(/\r\n/g, '\n')
-              .split('\n')
-              .filter(Boolean)
-              .map((l) => `[stderr] ${l}`);
-            setTerminalLogs((prev) => [...prev, ...lines]);
+            accErr += String(msg.data);
           } else if (msg.type === 'status') {
             setRunStatus(msg.status);
-            if (msg.status === 'failed' || msg.status === 'completed' || msg.status === 'stopped' || msg.status === 'timed_out') {
+            if (
+              msg.status === 'failed' ||
+              msg.status === 'completed' ||
+              msg.status === 'stopped' ||
+              msg.status === 'timed_out'
+            ) {
               setRunning(false);
-              if (msg.error) {
-                setTerminalLogs((prev) => [...prev, `[error] ${msg.error}`]);
-              }
+              if (msg.error) accErr += `${msg.error}\n`;
+              appendOutputRun({
+                id: `${Date.now()}`,
+                command: nodeCmd,
+                status: msg.status,
+                exitCode: typeof msg.exit_code === 'number' ? msg.exit_code : null,
+                timestamp: startedAt,
+                stdout: accOut,
+                stderr: accErr,
+              });
+              setRuntimeDiagnostics(parseRuntimeDiagnostics(accErr, activeFile.path));
             }
           } else if (msg.type === 'completed') {
-            setRunStatus(msg.exit_code === 0 ? 'completed' : 'failed');
+            const st = msg.exit_code === 0 ? 'completed' : 'failed';
+            setRunStatus(st);
             setRunning(false);
-            setTerminalLogs((prev) => [
-              ...prev,
-              `Process exited with code ${msg.exit_code}`,
-            ]);
+            appendOutputRun({
+              id: `${Date.now()}`,
+              command: nodeCmd,
+              status: st,
+              exitCode: msg.exit_code,
+              timestamp: startedAt,
+              stdout: accOut,
+              stderr: accErr,
+            });
+            setRuntimeDiagnostics(parseRuntimeDiagnostics(accErr, activeFile.path));
           } else if (msg.type === 'timeout') {
             setRunStatus('timed_out');
             setRunning(false);
-            setTerminalLogs((prev) => [
-              ...prev,
-              `[timeout] ${msg.data || 'Execution timed out.'}`,
-            ]);
+            appendOutputRun({
+              id: `${Date.now()}`,
+              command: nodeCmd,
+              status: 'timed_out',
+              exitCode: -1,
+              timestamp: startedAt,
+              stdout: accOut,
+              stderr: accErr || String(msg.data || 'Execution timed out.'),
+            });
           } else if (msg.type === 'stopped') {
             setRunStatus('stopped');
             setRunning(false);
-            setTerminalLogs((prev) => [
-              ...prev,
-              '[stopped] Execution terminated by user.',
-            ]);
+            appendOutputRun({
+              id: `${Date.now()}`,
+              command: nodeCmd,
+              status: 'stopped',
+              exitCode: -1,
+              timestamp: startedAt,
+              stdout: accOut,
+              stderr: accErr,
+              note: 'Execution stopped by user.',
+            });
           }
         } catch {
           // ignore malformed messages
@@ -883,9 +1330,15 @@ export const IdePage: React.FC = () => {
         try {
           const latest = await runsApi.get(run.run_id);
           setRunStatus(latest.status);
-          if (latest.error_message) {
-            setTerminalLogs((prev) => [...prev, `[error] ${latest.error_message}`]);
-          }
+          appendOutputRun({
+            id: `${Date.now()}`,
+            command: nodeCmd,
+            status: latest.status === 'completed' ? 'completed' : 'failed',
+            exitCode: latest.exit_code ?? null,
+            timestamp: startedAt,
+            stdout: accOut,
+            stderr: accErr || latest.error_message || '',
+          });
         } catch {
           // ignore
         } finally {
@@ -896,7 +1349,84 @@ export const IdePage: React.FC = () => {
       const msg = err?.response?.data?.detail || 'Execution failed.';
       setRunStatus('failed');
       setRunning(false);
-      setTerminalLogs([`$ node ${activeFile.path}`, `[error] ${msg}`]);
+      appendOutputRun({
+        id: `${Date.now()}`,
+        command: nodeCmd,
+        status: 'failed',
+        exitCode: -1,
+        timestamp: startedAt,
+        stdout: '',
+        stderr: msg,
+      });
+    }
+  };
+
+  const handleRunTerminalCommand = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cmd = terminalCmd.trim();
+    if (!cmd || isViewer || terminalRunning) return;
+    setTerminalCmd('');
+    setTerminalHistory((prev) => [...prev.slice(-49), cmd]);
+    setHistoryIdx(-1);
+
+    if (cmd.toLowerCase() === 'clear') {
+      setTerminalEntries([]);
+      return;
+    }
+
+    setTerminalEntries((prev) => [
+      ...prev.slice(-400),
+      { id: `${Date.now()}-cmd`, kind: 'cmd', text: `${terminalCwd} $ ${cmd}` },
+    ]);
+    setTerminalRunning(true);
+
+    const ws = terminalWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'exec', command: cmd, timeout_seconds: 60 }));
+      return;
+    }
+
+    try {
+      const res = await runsApi.execCommand(projectId, cmd);
+      setTerminalCwd(res.cwd);
+      if (res.stdout) {
+        setTerminalEntries((prev) => [
+          ...prev.slice(-400),
+          { id: `${Date.now()}-out`, kind: 'stdout', text: res.stdout.trimEnd() },
+        ]);
+      }
+      if (res.stderr) {
+        setTerminalEntries((prev) => [
+          ...prev.slice(-400),
+          { id: `${Date.now()}-err`, kind: 'stderr', text: res.stderr.trimEnd() },
+        ]);
+      }
+      setTerminalEntries((prev) => [
+        ...prev.slice(-400),
+        {
+          id: `${Date.now()}-ex`,
+          kind: res.exit_code === 0 ? 'info' : 'error',
+          text: `Process exited with code ${res.exit_code} (${Math.round(res.duration_ms)}ms)`,
+        },
+      ]);
+    } catch (err: any) {
+      const msg = err?.response?.data?.detail || 'Terminal command failed.';
+      setTerminalEntries((prev) => [
+        ...prev.slice(-400),
+        { id: `${Date.now()}-f`, kind: 'error', text: msg },
+      ]);
+    } finally {
+      setTerminalRunning(false);
+    }
+  };
+
+  const handleStopTerminalCommand = async () => {
+    const ws = terminalWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'stop' }));
+    } else {
+      await runsApi.stopTerminal(projectId).catch(() => null);
+      setTerminalRunning(false);
     }
   };
 
@@ -1060,26 +1590,59 @@ export const IdePage: React.FC = () => {
     const lower = path.toLowerCase();
     const initialBody = lower.endsWith('.json')
       ? '{}\n'
+      : lower.endsWith('.md') || lower.endsWith('.mdx')
+      ? `# ${path}\n`
+      : lower.endsWith('.css') || lower.endsWith('.scss')
+      ? `/* ${path} */\n`
+      : lower.endsWith('.html')
+      ? `<!doctype html>\n<html>\n  <body></body>\n</html>\n`
       : lower.endsWith('.js') ||
         lower.endsWith('.ts') ||
         lower.endsWith('.tsx') ||
         lower.endsWith('.jsx') ||
+        lower.endsWith('.mjs') ||
+        lower.endsWith('.cjs') ||
         lower.endsWith('.go') ||
         lower.endsWith('.java') ||
         lower.endsWith('.cpp')
       ? `// ${path}\n`
       : `# ${path}\n`;
     const created = await filesApi.create(projectId, path, initialBody);
-    setFiles((prev) => [...prev, created]);
-    setOpenTabIds((prev) => [...prev, created.id]);
+    setFiles((prev) => (prev.some((f) => f.id === created.id) ? prev : [...prev, created]));
+    setOpenTabIds((prev) => (prev.includes(created.id) ? prev : [...prev, created.id]));
     setActiveFileId(created.id);
-    setOutputLogs((prev) => [...prev, `[file] Created ${created.path} (Rev ${created.revision})`]);
+    setToast(`Created ${created.path}`);
+    setTimeout(() => setToast(null), 2200);
+  };
+
+  const handleCreateFolder = async (path: string) => {
+    const created = await filesApi.createFolder(projectId, path);
+    setFiles((prev) => (prev.some((f) => f.id === created.id) ? prev : [...prev, created]));
+    setToast(`Created folder ${created.path}`);
+    setTimeout(() => setToast(null), 2200);
+  };
+
+  const handleRefreshExplorer = async () => {
+    setRefreshingExplorer(true);
+    try {
+      const [fileList, proj] = await Promise.all([
+        filesApi.list(projectId),
+        projectsApi.get(projectId),
+      ]);
+      setFiles(fileList);
+      setProject(proj);
+      const validIds = new Set(fileList.map((f) => f.id));
+      setOpenTabIds((prev) => prev.filter((id) => validIds.has(id)));
+    } finally {
+      setRefreshingExplorer(false);
+    }
   };
 
   const handleRenameFile = async (file: ProjectFile, newPath: string) => {
-    const updated = await filesApi.rename(projectId, file.id, newPath);
-    setFiles((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
-    setToast(`Renamed to ${updated.path}`);
+    await filesApi.rename(projectId, file.id, newPath);
+    const refreshed = await filesApi.list(projectId);
+    setFiles(refreshed);
+    setToast(`Renamed to ${newPath}`);
     setTimeout(() => setToast(null), 2400);
   };
 
@@ -1114,11 +1677,14 @@ export const IdePage: React.FC = () => {
 
   const handleDeleteFile = async (file: ProjectFile) => {
     await filesApi.remove(projectId, file.id);
-    setFiles((prev) => prev.filter((f) => f.id !== file.id));
+    const refreshed = await filesApi.list(projectId);
+    setFiles(refreshed);
+    const validIds = new Set(refreshed.map((f) => f.id));
     setOpenTabIds((prev) => {
-      const next = prev.filter((id) => id !== file.id);
-      if (activeFileId === file.id) {
-        setActiveFileId(next[next.length - 1] || null);
+      const next = prev.filter((id) => validIds.has(id));
+      if (activeFileId && !validIds.has(activeFileId)) {
+        const nextActive = next[next.length - 1] || refreshed.find((f) => f.file_type !== 'folder')?.id || null;
+        setActiveFileId(nextActive);
       }
       return next;
     });
@@ -1473,15 +2039,17 @@ export const IdePage: React.FC = () => {
             dirtyFileIds={dirtyFileIds}
             collaboratorFiles={collaboratorFilesMap}
             loading={workspaceLoading}
+            refreshing={refreshingExplorer}
             onSelectFile={(f) => {
               handleSelectFile(f);
               setMobileExplorerOpen(false);
             }}
             onCreateFile={handleCreateFile}
+            onCreateFolder={handleCreateFolder}
             onUploadFiles={handleUploadFiles}
             onRenameFile={handleRenameFile}
             onDeleteFile={handleDeleteFile}
-            onRefresh={loadWorkspace}
+            onRefresh={() => void handleRefreshExplorer()}
             readOnly={project?.user_role === 'viewer'}
           />
         </div>
@@ -1587,7 +2155,7 @@ export const IdePage: React.FC = () => {
               />
             )}
 
-          {/* Monaco Collaborative Editor */}
+          {/* Monaco Collaborative Editor / Binary Asset Preview */}
           <div className="flex-1 min-h-0 relative">
             {switchingFile && !workspaceLoading && (
               <EditorLoading
@@ -1596,40 +2164,70 @@ export const IdePage: React.FC = () => {
               />
             )}
             {activeFile ? (
-              <CollaborativeCodeEditor
-                projectId={projectId}
-                fileId={activeFile.id}
-                initialContent={
-                  draftContents[activeFile.id] ?? activeFile.content
-                }
-                language={activeFile.language}
-                userName={displayName}
-                themeMode={editorTheme}
-                readOnly={project?.user_role === 'viewer'}
-                enableYjs={true}
-                breakpoints={breakpointsByFile[activeFile.path] || []}
-                activeLine={
-                  cdpSession.active &&
-                  cdpSession.status === 'paused' &&
-                  cdpSession.current_file === activeFile.path
-                    ? cdpSession.current_line ?? null
-                    : null
-                }
-                onToggleBreakpoint={handleToggleBreakpoint}
-                onContentChange={(nextVal) => {
-                  setDraftContents((prev) => ({
-                    ...prev,
-                    [activeFile.id]: nextVal,
-                  }));
-                  if (nextVal !== activeFile.content) {
-                    setDirtyFileIds((prev) => new Set(prev).add(activeFile.id));
+              activeFile.file_type === 'binary' ? (
+                <div className="h-full flex flex-col items-center justify-center p-6 text-center bg-[#FAF6F0] text-[#242821] overflow-auto">
+                  {activeFile.mime_type?.startsWith('image/') && binaryPreviewUrl ? (
+                    <img
+                      src={binaryPreviewUrl}
+                      alt={activeFile.path}
+                      className="max-h-[320px] max-w-full rounded-[12px] border border-[#E6DED1] bg-white p-2 shadow-sm object-contain"
+                    />
+                  ) : (
+                    <div className="px-6 py-8 rounded-[14px] bg-white border border-[#E6DED1] shadow-xs max-w-[380px]">
+                      <div className="text-[14px] font-semibold">Binary Asset</div>
+                      <p className="mt-1 text-[12px] text-[#6F7169] font-mono-code break-all">
+                        {activeFile.path}
+                      </p>
+                    </div>
+                  )}
+                  <div className="mt-3 text-[12px] text-[#6F7169] font-mono-code">
+                    {activeFile.path} •{' '}
+                    {activeFile.file_size
+                      ? `${(activeFile.file_size / 1024).toFixed(1)} KB`
+                      : 'Asset'}{' '}
+                    • {activeFile.mime_type || 'binary'}
+                  </div>
+                </div>
+              ) : (
+                <CollaborativeCodeEditor
+                  projectId={projectId}
+                  fileId={activeFile.id}
+                  initialContent={
+                    draftContents[activeFile.id] ?? activeFile.content
                   }
-                }}
-                onCursorChange={(line, column) =>
-                  setCursorPos({ line, column })
-                }
-                onSyncStatusChange={setWsSyncStatus}
-              />
+                  language={activeFile.language}
+                  userName={displayName}
+                  themeMode={editorTheme}
+                  readOnly={project?.user_role === 'viewer'}
+                  enableYjs={true}
+                  breakpoints={breakpointsByFile[activeFile.path] || []}
+                  jumpToLine={jumpToLine}
+                  markers={[...syntaxDiagnostics, ...runtimeDiagnostics].filter(
+                    (d) => d.file_path === activeFile.path
+                  )}
+                  activeLine={
+                    cdpSession.active &&
+                    cdpSession.status === 'paused' &&
+                    cdpSession.current_file === activeFile.path
+                      ? cdpSession.current_line ?? null
+                      : null
+                  }
+                  onToggleBreakpoint={handleToggleBreakpoint}
+                  onContentChange={(nextVal) => {
+                    setDraftContents((prev) => ({
+                      ...prev,
+                      [activeFile.id]: nextVal,
+                    }));
+                    if (nextVal !== activeFile.content) {
+                      setDirtyFileIds((prev) => new Set(prev).add(activeFile.id));
+                    }
+                  }}
+                  onCursorChange={(line, column) =>
+                    setCursorPos({ line, column })
+                  }
+                  onSyncStatusChange={setWsSyncStatus}
+                />
+              )
             ) : (
               <div className="h-full flex items-center justify-center text-[#8FA195] text-[13px]">
                 Select or create a file from the Explorer to start coding.
@@ -1652,28 +2250,60 @@ export const IdePage: React.FC = () => {
             </div>
           </div>
 
-          {/* Bottom Terminal & Execution Panel */}
-          <section className="h-[190px] bg-[#0E1411] border-t border-[#26332C] flex flex-col shrink-0">
-            <div className="h-[34px] px-3 bg-[#141C18] border-b border-[#223029] flex items-center justify-between">
+          {/* Resizable Bottom Terminal, Output, Problems & Debug Console Panel */}
+          <section
+            style={{
+              height: bottomCollapsed
+                ? '36px'
+                : bottomExpanded
+                ? '380px'
+                : `${bottomPanelHeight}px`,
+            }}
+            className="bg-[#0E1411] border-t border-[#26332C] flex flex-col shrink-0 transition-[height] duration-150"
+          >
+            {/* Drag resize handle */}
+            {!bottomCollapsed && !bottomExpanded && (
+              <div
+                title="Drag to resize panel"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  const startY = e.clientY;
+                  const startH = bottomPanelHeight;
+                  const onMove = (mv: MouseEvent) => {
+                    const delta = startY - mv.clientY;
+                    setBottomPanelHeight(Math.max(120, Math.min(440, startH + delta)));
+                  };
+                  const onUp = () => {
+                    window.removeEventListener('mousemove', onMove);
+                    window.removeEventListener('mouseup', onUp);
+                  };
+                  window.addEventListener('mousemove', onMove);
+                  window.addEventListener('mouseup', onUp);
+                }}
+                className="h-1 w-full cursor-row-resize hover:bg-[#4A7C59]/60 transition-colors shrink-0"
+              />
+            )}
+
+            <div className="h-[34px] px-3 bg-[#141C18] border-b border-[#223029] flex items-center justify-between shrink-0">
               <div className="flex items-center gap-1">
                 {[
-                  { id: 'terminal' as const, label: 'Console' },
-                  { id: 'debug' as const, label: 'Debug Console' },
-                  { id: 'output' as const, label: 'Output' },
+                  { id: 'terminal' as const, label: 'Terminal' },
+                  { id: 'output' as const, label: `Output (${outputRuns.length})` },
                   {
                     id: 'problems' as const,
-                    label: `Problems (${
-                      terminalLogs.filter((l) => l.startsWith('[stderr]') || l.startsWith('[error]')).length +
-                      cdpConsoleLogs.filter((l) => l.stream === 'error' || l.stream === 'stderr').length
-                    })`,
+                    label: `Problems (${syntaxDiagnostics.length + runtimeDiagnostics.length + cdpConsoleLogs.filter((l) => l.stream === 'error' || l.stream === 'stderr').length})`,
                   },
+                  { id: 'debug' as const, label: 'Debug Console' },
                 ].map((t) => (
                   <button
                     key={t.id}
                     type="button"
-                    onClick={() => setBottomTab(t.id)}
+                    onClick={() => {
+                      setBottomTab(t.id);
+                      setBottomCollapsed(false);
+                    }}
                     className={`px-2.5 py-1 rounded text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${
-                      bottomTab === t.id
+                      bottomTab === t.id && !bottomCollapsed
                         ? 'bg-[#223029] text-[#E4EBE6]'
                         : 'text-[#8FA195] hover:text-[#D1DDD5]'
                     }`}
@@ -1683,8 +2313,18 @@ export const IdePage: React.FC = () => {
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-2">
-                {cdpSession.status !== 'idle' && (
+              <div className="flex items-center gap-1.5">
+                {terminalRunning && (
+                  <button
+                    type="button"
+                    onClick={() => void handleStopTerminalCommand()}
+                    title="Stop Running Process"
+                    className="px-2 py-0.5 rounded bg-[#462121] hover:bg-[#5E2C2C] text-[#F28B82] text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Square size={10} /> Stop
+                  </button>
+                )}
+                {cdpSession.active && (
                   <span
                     className={`px-2 py-0.5 rounded text-[10.5px] font-mono-code uppercase ${
                       cdpSession.status === 'paused'
@@ -1708,45 +2348,134 @@ export const IdePage: React.FC = () => {
                   type="button"
                   onClick={() => {
                     if (bottomTab === 'debug') setCdpConsoleLogs([]);
-                    else setTerminalLogs([]);
+                    else if (bottomTab === 'output') setOutputRuns([]);
+                    else if (bottomTab === 'problems') {
+                      setSyntaxDiagnostics([]);
+                      setRuntimeDiagnostics([]);
+                    } else setTerminalEntries([]);
                   }}
-                  title="Clear Console"
+                  title={`Clear ${bottomTab}`}
+                  aria-label="Clear active panel"
                   className="p-1 rounded text-[#8FA195] hover:text-white cursor-pointer"
                 >
                   <Trash2 size={13} />
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBottomExpanded((v) => !v);
+                    setBottomCollapsed(false);
+                  }}
+                  title={bottomExpanded ? 'Restore Panel Size' : 'Expand Panel'}
+                  aria-label={bottomExpanded ? 'Restore Panel Size' : 'Expand Panel'}
+                  className="p-1 rounded text-[#8FA195] hover:text-white cursor-pointer"
+                >
+                  {bottomExpanded ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBottomCollapsed((v) => !v)}
+                  title={bottomCollapsed ? 'Show Panel' : 'Collapse Panel'}
+                  aria-label={bottomCollapsed ? 'Show Panel' : 'Collapse Panel'}
+                  className="p-1 rounded text-[#8FA195] hover:text-white cursor-pointer"
+                >
+                  {bottomCollapsed ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                </button>
               </div>
             </div>
-            <div className="flex-1 p-3 overflow-y-auto ide-dark-scroll font-mono-code text-[12px] text-[#D7E2DA] space-y-1">
+
+            {!bottomCollapsed && (
+            <div className="flex-1 min-h-0 flex flex-col">
+              <div className="flex-1 p-3 overflow-y-auto ide-dark-scroll font-mono-code text-[12px] text-[#D7E2DA] space-y-1">
               {bottomTab === 'problems' ? (
                 (() => {
-                  const errLines = [
-                    ...terminalLogs.filter(
-                      (l) => l.startsWith('[stderr]') || l.startsWith('[error]') || l.startsWith('[timeout]')
-                    ),
-                    ...cdpConsoleLogs
-                      .filter((l) => l.stream === 'error' || l.stream === 'stderr')
-                      .map((l) => `[${l.stream}] ${l.text}`),
+                  const combined = [
+                    ...syntaxDiagnostics,
+                    ...runtimeDiagnostics,
                   ];
-                  return errLines.length === 0 ? (
-                    <div className="text-[#8FA195]">No syntax or runtime problems detected.</div>
-                  ) : (
-                    errLines.map((l, i) => (
-                      <div key={i} className="text-[#F28B82]">
-                        {l}
-                      </div>
-                    ))
+                  const cdpErrs = cdpConsoleLogs.filter(
+                    (l) => l.stream === 'error' || l.stream === 'stderr'
+                  );
+                  if (combined.length === 0 && cdpErrs.length === 0) {
+                    return <div className="text-[#8FA195]">No problems detected.</div>;
+                  }
+                  return (
+                    <div className="space-y-1.5">
+                      {combined.map((diag, idx) => (
+                        <button
+                          key={`${diag.file_path}:${diag.line}:${idx}`}
+                          type="button"
+                          onClick={() => {
+                            const target = files.find((f) => f.path === diag.file_path);
+                            if (target) {
+                              handleSelectFile(target);
+                              setJumpToLine({
+                                fileId: target.id,
+                                line: diag.line,
+                                column: diag.column,
+                                nonce: Date.now(),
+                              });
+                            }
+                          }}
+                          className="w-full text-left flex items-start gap-2.5 px-2.5 py-1.5 rounded bg-[#18211C] hover:bg-[#223029] border border-[#26332C] transition-colors cursor-pointer"
+                        >
+                          <AlertCircle size={13} className="text-[#F28B82] shrink-0 mt-0.5" />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[#F28B82] break-words">{diag.message}</div>
+                            <div className="text-[11px] text-[#8FA195]">
+                              {diag.file_path} • Line {diag.line}, Col {diag.column} ({diag.source || 'diagnostic'})
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                      {cdpErrs.map((l, i) => (
+                        <div key={`cdp-err-${i}`} className="text-[#F28B82] px-2 py-1">
+                          [{l.stream}] {l.text}
+                        </div>
+                      ))}
+                    </div>
                   );
                 })()
               ) : bottomTab === 'output' ? (
-                outputLogs.length === 0 ? (
-                  <div className="text-[#8FA195]">No workspace sync events yet.</div>
+                outputRuns.length === 0 ? (
+                  <div className="text-[#8FA195]">
+                    No execution output yet. Select an executable Python or JavaScript file and click Run.
+                  </div>
                 ) : (
-                  outputLogs.map((l, i) => (
-                    <div key={i} className="text-[#A4C3AE]">
-                      {l}
-                    </div>
-                  ))
+                  <div className="space-y-3">
+                    {outputRuns.map((rec) => (
+                      <div
+                        key={rec.id}
+                        className="p-2.5 rounded bg-[#141C18] border border-[#223029] space-y-1"
+                      >
+                        <div className="flex items-center justify-between flex-wrap gap-2 text-[11px]">
+                          <span className="text-[#8CC9A2] font-semibold">
+                            [{rec.timestamp}] {rec.command}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded uppercase text-[10px] ${
+                              rec.status === 'completed'
+                                ? 'bg-[#1F3A2A] text-[#8CC9A2]'
+                                : rec.status === 'blocked'
+                                ? 'bg-[#3C321E] text-[#F4D594]'
+                                : 'bg-[#462121] text-[#F28B82]'
+                            }`}
+                          >
+                            {rec.status}
+                            {rec.exitCode !== null ? ` • exit ${rec.exitCode}` : ''}
+                            {rec.durationMs !== undefined ? ` • ${Math.round(rec.durationMs)}ms` : ''}
+                          </span>
+                        </div>
+                        {rec.note && <div className="text-[#F4D594]">{rec.note}</div>}
+                        {rec.stdout && (
+                          <pre className="whitespace-pre-wrap text-[#E4EBE6]">{rec.stdout}</pre>
+                        )}
+                        {rec.stderr && (
+                          <pre className="whitespace-pre-wrap text-[#F28B82]">{rec.stderr}</pre>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 )
               ) : bottomTab === 'debug' ? (
                 cdpConsoleLogs.length > 0 ? (
@@ -1774,30 +2503,121 @@ export const IdePage: React.FC = () => {
                   activeDebug.output.split('\n').map((l, i) => <div key={i}>{l}</div>)
                 ) : (
                   <div className="text-[#8FA195]">
-                    No active debug console output. Set breakpoints in the gutter and click Start Debugging.
+                    No active debug console session. Set breakpoints and click Start Debugging to inspect variables and state.
                   </div>
                 )
-              ) : terminalLogs.length === 0 ? (
+              ) : terminalEntries.length === 0 ? (
                 <div className="text-[#8FA195]">
-                  Click Run to execute {activeFile?.path || 'your Node.js file'} in the isolated Docker sandbox.
+                  Terminal cleared ({terminalCwd}). Enter a command below to run in the isolated workspace.
                 </div>
               ) : (
-                terminalLogs.map((line, idx) => (
+                terminalEntries.map((entry) => (
                   <div
-                    key={idx}
-                    className={
-                      line.startsWith('[stderr]') || line.startsWith('[error]')
+                    key={entry.id}
+                    className={`whitespace-pre-wrap break-words ${
+                      entry.kind === 'stderr' || entry.kind === 'error'
                         ? 'text-[#F28B82]'
-                        : line.startsWith('$ ')
-                        ? 'text-[#8CC9A2]'
-                        : ''
-                    }
+                        : entry.kind === 'cmd'
+                        ? 'text-[#8CC9A2] font-semibold'
+                        : entry.kind === 'info'
+                        ? 'text-[#8FA195]'
+                        : 'text-[#D7E2DA]'
+                    }`}
                   >
-                    {line}
+                    {entry.text}
                   </div>
                 ))
               )}
+              <div ref={terminalEndRef} />
+              </div>
+
+              {/* Interactive Terminal Command Prompt */}
+              {bottomTab === 'terminal' && (
+                <form
+                  onSubmit={handleRunTerminalCommand}
+                  className="px-3 py-1.5 bg-[#141C18] border-t border-[#223029] flex items-center gap-2 shrink-0"
+                >
+                  <span className="font-mono-code text-[11.5px] text-[#78A886] shrink-0">
+                    {terminalCwd} $
+                  </span>
+                  <input
+                    type="text"
+                    disabled={isViewer || terminalRunning}
+                    value={terminalCmd}
+                    onChange={(e) => setTerminalCmd(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowUp' && terminalHistory.length > 0) {
+                        e.preventDefault();
+                        setHistoryIdx((prev) => {
+                          const next = prev < 0 ? terminalHistory.length - 1 : Math.max(0, prev - 1);
+                          setTerminalCmd(terminalHistory[next] || '');
+                          return next;
+                        });
+                      } else if (e.key === 'ArrowDown' && terminalHistory.length > 0) {
+                        e.preventDefault();
+                        setHistoryIdx((prev) => {
+                          if (prev < 0 || prev >= terminalHistory.length - 1) {
+                            setTerminalCmd('');
+                            return -1;
+                          }
+                          const next = prev + 1;
+                          setTerminalCmd(terminalHistory[next] || '');
+                          return next;
+                        });
+                      }
+                    }}
+                    placeholder={
+                      isViewer
+                        ? 'Viewers have read-only terminal access'
+                        : terminalRunning
+                        ? 'Process running...'
+                        : 'Type command (e.g. pwd, ls, python main.py, node app.js)...'
+                    }
+                    aria-label="Terminal command input"
+                    className="flex-1 bg-transparent font-mono-code text-[12px] text-[#E4EBE6] placeholder:text-[#5B7063] focus:outline-none disabled:opacity-60"
+                  />
+                  {!isViewer && (
+                    <button
+                      type="submit"
+                      disabled={terminalRunning || !terminalCmd.trim()}
+                      className="px-2.5 py-0.5 rounded bg-[#223029] hover:bg-[#2E4238] text-[#A4C3AE] text-[11px] font-medium disabled:opacity-40 cursor-pointer"
+                    >
+                      Run
+                    </button>
+                  )}
+                </form>
+              )}
+
+              {/* Debug Console Evaluation Prompt (when active Python debug session exists) */}
+              {bottomTab === 'debug' && activeDebug && activeDebug.status === 'paused' && !isViewer && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const expr = debugEvalInput.trim();
+                    if (!expr || debugEvalBusy) return;
+                    setDebugEvalBusy(true);
+                    try {
+                      const updated = await debugApi.evaluate(activeDebug.id, expr);
+                      setActiveDebug(updated);
+                      setDebugEvalInput('');
+                    } finally {
+                      setDebugEvalBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-[#141C18] border-t border-[#223029] flex items-center gap-2 shrink-0"
+                >
+                  <span className="font-mono-code text-[11.5px] text-[#8CC9A2]">&gt;</span>
+                  <input
+                    type="text"
+                    value={debugEvalInput}
+                    onChange={(e) => setDebugEvalInput(e.target.value)}
+                    placeholder="Evaluate expression in paused Python frame..."
+                    className="flex-1 bg-transparent font-mono-code text-[12px] text-[#E4EBE6] placeholder:text-[#5B7063] focus:outline-none"
+                  />
+                </form>
+              )}
             </div>
+            )}
           </section>
         </main>
 

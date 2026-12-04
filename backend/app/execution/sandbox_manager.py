@@ -59,6 +59,20 @@ def validate_safe_relative_path(raw_path: str) -> str:
 
 def normalize_language(language: str, entry_file: str) -> str:
     """Normalizes and validates supported execution languages (currently Node.js only)."""
+    lower_entry = (entry_file or "").strip().lower()
+    if lower_entry.endswith((".md", ".markdown", ".mdx", ".txt", ".rst")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This file is documentation and cannot be executed.",
+        )
+    if lower_entry.endswith(
+        (".json", ".css", ".scss", ".html", ".htm", ".xml", ".svg", ".yml", ".yaml", ".toml", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot execute '{Path(entry_file).name}': this file is not an executable script.",
+        )
+
     lang = (language or "").strip().lower()
     if lang in ("js", "javascript", "node", "nodejs"):
         return "nodejs"

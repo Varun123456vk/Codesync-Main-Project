@@ -97,13 +97,19 @@ async def run_project_file(
     target = next((f for f in files if f.id == req.file_id), None)
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target file not found")
+    if target.path.lower().endswith((".md", ".markdown", ".mdx", ".txt", ".rst")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This file is documentation and cannot be executed.",
+        )
     if not target.path.lower().endswith(".py"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Only Python (.py) execution is supported by the isolated runner.",
         )
 
-    result = await run_python_isolated([(f.path, f.content) for f in files], target.path)
+    text_files = [(f.path, f.content) for f in files if (getattr(f, "file_type", "text") or "text") == "text"]
+    result = await run_python_isolated(text_files, target.path)
     return RunCodeResponse(**result)
 
 
@@ -161,9 +167,10 @@ async def start_debug_session(
     db.add(ds)
     await db.flush()
 
+    text_files = [(f.path, f.content) for f in files if (getattr(f, "file_type", "text") or "text") == "text"]
     live = await debug_manager.start_session(
         session_id=ds.id,
-        files=[(f.path, f.content) for f in files],
+        files=text_files,
         entry_path=target.path,
         breakpoints=req.breakpoints,
     )

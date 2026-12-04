@@ -3,8 +3,10 @@ import type {
   ActivityEventItem,
   CodeChangeCheck,
   DebugSession,
+  DiagnosticItem,
   FileDiff,
   GitHubConnectionStatus,
+  GitHubImportProgressResponse,
   GitHubImportResponse,
   GitHubRepository,
   GitHubSyncResponse,
@@ -18,6 +20,7 @@ import type {
   RevisionEvent,
   RunCodeResult,
   TeamMemberAggregate,
+  TerminalExecResponse,
   User,
   UserPreferences,
   WorkspaceNotification,
@@ -117,6 +120,28 @@ export const filesApi = {
         path,
         content,
       })
+    ).data,
+  createFolder: async (projectId: string, path: string) =>
+    (
+      await apiClient.post<ProjectFile>(`/projects/${projectId}/folders`, {
+        path,
+      })
+    ).data,
+  fetchRawBlob: async (projectId: string, fileId: string) =>
+    (
+      await apiClient.get<Blob>(`/projects/${projectId}/files/${fileId}/raw`, {
+        responseType: 'blob',
+      })
+    ).data,
+  diagnostics: async (
+    projectId: string,
+    payload: { file_id?: string; file_path?: string; content?: string }
+  ) =>
+    (
+      await apiClient.post<{ diagnostics: DiagnosticItem[] }>(
+        `/projects/${projectId}/diagnostics`,
+        payload
+      )
     ).data,
   update: async (
     projectId: string,
@@ -326,6 +351,30 @@ export const runsApi = {
     (await apiClient.post<ProjectRun>(`/runs/${runId}/stop`)).data,
   list: async (projectId: string) =>
     (await apiClient.get<ProjectRun[]>(`/projects/${projectId}/runs`)).data,
+  execCommand: async (
+    projectId: string,
+    command: string,
+    sessionId?: string,
+    timeoutSeconds = 45
+  ) =>
+    (
+      await apiClient.post<TerminalExecResponse>(
+        `/projects/${projectId}/terminal/exec`,
+        {
+          command,
+          session_id: sessionId,
+          timeout_seconds: timeoutSeconds,
+        }
+      )
+    ).data,
+  stopTerminal: async (projectId: string, sessionId?: string) =>
+    (
+      await apiClient.post<{ session_id: string; stopped: boolean }>(
+        `/projects/${projectId}/terminal/stop`,
+        null,
+        { params: sessionId ? { session_id: sessionId } : undefined }
+      )
+    ).data,
 };
 
 export const githubApi = {
@@ -372,6 +421,29 @@ export const githubApi = {
         providerToken
           ? { headers: { 'X-GitHub-Token': providerToken } }
           : undefined
+      )
+    ).data,
+  startImportJob: async (
+    repositoryId: string,
+    providerToken?: string | null,
+    projectName?: string
+  ) =>
+    (
+      await apiClient.post<GitHubImportProgressResponse>(
+        `/integrations/github/repositories/${repositoryId}/import/start`,
+        {
+          provider_token: providerToken || undefined,
+          project_name: projectName || undefined,
+        },
+        providerToken
+          ? { headers: { 'X-GitHub-Token': providerToken } }
+          : undefined
+      )
+    ).data,
+  getImportProgress: async (jobId: string) =>
+    (
+      await apiClient.get<GitHubImportProgressResponse>(
+        `/integrations/github/imports/${jobId}`
       )
     ).data,
   disconnect: async () =>

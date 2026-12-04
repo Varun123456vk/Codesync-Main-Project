@@ -342,6 +342,8 @@ async def project_events_ws(
                     proj_files = []
                     file_records = []
                     for f in proj_records:
+                        if (getattr(f, "file_type", "text") or "text") != "text":
+                            continue
                         room = f"{project_id}:{f.id}"
                         live_text = collab_manager.get_doc_text(room)
                         effective_content = live_text if live_text is not None else f.content
@@ -410,6 +412,8 @@ async def project_events_ws(
                     proj_files = []
                     file_records = []
                     for f in proj_records:
+                        if (getattr(f, "file_type", "text") or "text") != "text":
+                            continue
                         room = f"{project_id}:{f.id}"
                         live_text = collab_manager.get_doc_text(room)
                         effective_content = live_text if live_text is not None else f.content

@@ -61,15 +61,40 @@ export interface ProjectFile {
   project_id: string;
   name?: string;
   path: string;
+  parent_dir?: string;
+  file_type?: 'text' | 'binary' | 'folder';
   language: string;
   content: string;
   content_hash: string;
+  file_size?: number;
+  storage_path?: string | null;
+  mime_type?: string | null;
   revision: number;
   updated_by?: string | null;
   last_modified_by?: string | null;
   last_modified_by_name?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface DiagnosticItem {
+  file_path: string;
+  line: number;
+  column: number;
+  severity: 'error' | 'warning' | string;
+  message: string;
+  source?: string;
+}
+
+export interface TerminalExecResponse {
+  session_id: string;
+  stdout: string;
+  stderr: string;
+  exit_code: number;
+  cwd: string;
+  timed_out: boolean;
+  stopped: boolean;
+  duration_ms: number;
 }
 
 export interface RevisionEvent {
@@ -317,6 +342,22 @@ export interface GitHubImportResponse {
   project: Project;
   imported_files_count: number;
   skipped_files_count: number;
+}
+
+export interface GitHubImportProgressResponse {
+  job_id: string;
+  repository_id: string;
+  status: 'running' | 'completed' | 'failed';
+  stage: string;
+  step_index: number;
+  total_steps: number;
+  message: string;
+  total_files: number;
+  processed_files: number;
+  imported_files_count: number;
+  skipped_files_count: number;
+  error?: string | null;
+  result?: GitHubImportResponse | null;
 }
 
 export interface CdpVariableNode {

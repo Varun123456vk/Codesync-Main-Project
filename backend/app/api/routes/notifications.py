@@ -214,8 +214,12 @@ async def resend_webhook(
     if not email_id:
         return {"status": "ignored"}
 
-    res = await db.execute(select(Invitation).where(Invitation.email_provider_id == str(email_id)))
-    inv = res.scalar_one_or_none()
+    res = await db.execute(
+        select(Invitation)
+        .where(Invitation.email_provider_id == str(email_id))
+        .order_by(Invitation.created_at.desc())
+    )
+    inv = res.scalars().first()
     if not inv:
         return {"status": "unknown_email_id"}
 

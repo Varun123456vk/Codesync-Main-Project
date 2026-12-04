@@ -17,6 +17,7 @@ import {
 import { GitHubIcon } from '../common/GitHubIcon';
 import type {
   GitHubConnectionStatus,
+  GitHubImportProgressResponse,
   GitHubRepository,
   Project,
 } from '../../types';
@@ -43,6 +44,7 @@ interface GitHubRepositoriesSectionProps {
   onImport: (repo: GitHubRepository) => Promise<void>;
   onOpenProject: (projectId: string) => void;
   importingRepoId: string | null;
+  importProgress?: GitHubImportProgressResponse | null;
   importedProjectsByGithubId: Map<number, Project>;
 }
 
@@ -74,6 +76,7 @@ export const GitHubRepositoriesSection: React.FC<
   onImport,
   onOpenProject,
   importingRepoId,
+  importProgress = null,
   importedProjectsByGithubId,
 }) => {
   const [repoSearch, setRepoSearch] = useState('');
@@ -362,8 +365,33 @@ export const GitHubRepositoriesSection: React.FC<
 
       {/* Repository Import Inline Feedback */}
       {importingRepoId && (
-        <div className="p-3 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1]">
-          <CodeSyncInlineLoader message="Importing repository..." />
+        <div className="p-3.5 rounded-[12px] bg-[#FAF6F0] border border-[#E6DED1] space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <CodeSyncInlineLoader
+              message={importProgress?.message || 'Importing repository...'}
+            />
+            {importProgress && (
+              <span className="font-mono-code text-[11px] text-[#4E5149]">
+                Step {importProgress.step_index}/{importProgress.total_steps}
+                {importProgress.total_files > 0
+                  ? ` (${importProgress.processed_files}/${importProgress.total_files} files)`
+                  : ''}
+              </span>
+            )}
+          </div>
+          {importProgress && (
+            <div className="h-1.5 w-full rounded-full bg-[#E6DED1] overflow-hidden">
+              <div
+                className="h-full bg-[#4A7C59] transition-all duration-300"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round((importProgress.step_index / importProgress.total_steps) * 100)
+                  )}%`,
+                }}
+              />
+            </div>
+          )}
         </div>
       )}
 

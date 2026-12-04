@@ -5,6 +5,13 @@ import { WebsocketProvider } from 'y-websocket';
 import { MonacoBinding } from 'y-monaco';
 import { WS_BASE_URL, getAccessToken } from '../../services/api';
 
+interface EditorDiagnosticMarker {
+  line: number;
+  column?: number;
+  message: string;
+  severity?: 'error' | 'warning' | string;
+}
+
 interface CollaborativeCodeEditorProps {
   projectId: string;
   fileId: string;
@@ -17,6 +24,8 @@ interface CollaborativeCodeEditorProps {
   enableYjs?: boolean;
   breakpoints?: number[];
   activeLine?: number | null;
+  jumpToLine?: { fileId: string; line: number; column?: number; nonce: number } | null;
+  markers?: EditorDiagnosticMarker[];
   onToggleBreakpoint?: (line: number) => void;
   onContentChange?: (content: string) => void;
   onCursorChange?: (line: number, column: number) => void;
@@ -35,6 +44,8 @@ export const CollaborativeCodeEditor: React.FC<CollaborativeCodeEditorProps> = (
   enableYjs = true,
   breakpoints = [],
   activeLine = null,
+  jumpToLine = null,
+  markers = [],
   onToggleBreakpoint,
   onContentChange,
   onCursorChange,
@@ -87,6 +98,37 @@ export const CollaborativeCodeEditor: React.FC<CollaborativeCodeEditorProps> = (
   useEffect(() => {
     applyDecorations();
   }, [breakpoints, activeLine, themeMode]);
+
+  useEffect(() => {
+    if (!jumpToLine || jumpToLine.fileId !== fileId) return;
+    const editor = editorRef.current;
+    if (!editor) return;
+    const ln = Math.max(1, jumpToLine.line || 1);
+    const col = Math.max(1, jumpToLine.column || 1);
+    editor.revealLineInCenter(ln);
+    editor.setPosition({ lineNumber: ln, column: col });
+    editor.focus();
+  }, [jumpToLine, fileId]);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!editor || !monaco) return;
+    const model = editor.getModel();
+    if (!model) return;
+    const mapped = markers.map((m) => ({
+      startLineNumber: Math.max(1, m.line),
+      startColumn: Math.max(1, m.column || 1),
+      endLineNumber: Math.max(1, m.line),
+      endColumn: Math.max(2, (m.column || 1) + 20),
+      message: m.message,
+      severity:
+        m.severity === 'warning'
+          ? monaco.MarkerSeverity.Warning
+          : monaco.MarkerSeverity.Error,
+    }));
+    monaco.editor.setModelMarkers(model, 'codesync-diagnostics', mapped);
+  }, [markers, fileId]);
 
   useEffect(() => {
     // Cleanup previous Yjs binding on file switch or unmount

@@ -58,8 +58,9 @@ async def start_project_run(
             detail="Project contains no files to execute.",
         )
 
+    text_files = [(f.path, f.content) for f in files if (getattr(f, "file_type", "text") or "text") == "text"]
     clean_entry, safe_files = validate_project_bundle(
-        [(f.path, f.content) for f in files],
+        text_files,
         req.entry_file,
     )
 

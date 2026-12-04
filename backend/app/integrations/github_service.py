@@ -7,9 +7,13 @@ GitHub Integration Service:
 """
 import asyncio
 import base64
+import io
 import logging
+import uuid as uuid_mod
+import zipfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from uuid import UUID
 
 import httpx
@@ -18,11 +22,13 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.projects import _serialize_project
+from app.db.database import AsyncSessionLocal
 from app.models.file import (
     FileSnapshot,
     ProjectFile,
     compute_sha256,
     filename_from_path,
+    parent_dir_from_path,
 )
 from app.models.github import GitHubConnection, GitHubRepository
 from app.models.project import Project
@@ -30,23 +36,58 @@ from app.models.revision import SourceRevisionEvent
 from app.models.user import MemberRole, ProjectMember, User
 from app.schemas.github import (
     GitHubConnectionStatusResponse,
+    GitHubImportProgressResponse,
     GitHubImportResponse,
     GitHubRepositoryResponse,
     GitHubSyncResponse,
 )
+from app.services.project_storage import (
+    cleanup_project_storage,
+    compute_bytes_sha256,
+    guess_mime_type,
+    save_binary_asset,
+    sync_project_workspace,
+)
+from app.services.workspace_events import record_activity
 
 logger = logging.getLogger("codesync.integrations.github")
 
 GITHUB_API_BASE = "https://api.github.com"
-MAX_IMPORT_FILES = 250
-MAX_IMPORT_FILE_BYTES = 512 * 1024
+MAX_IMPORT_FILES = 1000
+MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024  # 2 MB for text/config/lockfiles
+MAX_IMPORT_ASSET_BYTES = 4 * 1024 * 1024  # 4 MB for binary image/font/PDF assets
 
-BINARY_EXTENSIONS = {
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".svgz",
-    ".pdf", ".zip", ".tar", ".gz", ".7z", ".rar", ".woff", ".woff2",
-    ".ttf", ".eot", ".mp3", ".mp4", ".wav", ".avi", ".mov", ".exe",
-    ".dll", ".so", ".dylib", ".bin", ".pyc", ".class", ".jar", ".o",
+SUPPORTED_BINARY_ASSET_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".avif",
+    ".pdf", ".woff", ".woff2", ".ttf", ".otf", ".eot",
 }
+
+BLOCKED_BINARY_EXTENSIONS = {
+    ".exe", ".dll", ".so", ".dylib", ".bin", ".pyc", ".class", ".jar",
+    ".o", ".a", ".lib", ".zip", ".tar", ".gz", ".7z", ".rar",
+    ".mp3", ".mp4", ".wav", ".avi", ".mov", ".mkv",
+}
+
+
+@dataclass
+class ImportJobState:
+    job_id: str
+    user_id: str
+    repository_id: str
+    status: str = "running"
+    stage: str = "connecting"
+    step_index: int = 1
+    total_steps: int = 6
+    message: str = "Connecting to GitHub..."
+    total_files: int = 0
+    processed_files: int = 0
+    imported_files_count: int = 0
+    skipped_files_count: int = 0
+    error: Optional[str] = None
+    result: Optional[GitHubImportResponse] = None
+
+
+_import_jobs: Dict[str, ImportJobState] = {}
 
 
 def _github_headers(token: Optional[str]) -> Dict[str, str]:
@@ -122,10 +163,16 @@ def _infer_file_language(path: str) -> str:
         ".rs": "rust",
         ".json": "json",
         ".md": "markdown",
+        ".mdx": "markdown",
         ".css": "css",
+        ".scss": "scss",
         ".html": "html",
+        ".htm": "html",
+        ".svg": "xml",
+        ".xml": "xml",
         ".yml": "yaml",
         ".yaml": "yaml",
+        ".toml": "ini",
         ".sql": "sql",
         ".sh": "shell",
     }
@@ -135,15 +182,20 @@ def _infer_file_language(path: str) -> str:
     return "plaintext"
 
 
+def _is_supported_binary_asset(path: str) -> bool:
+    lower = path.lower()
+    return any(lower.endswith(ext) for ext in SUPPORTED_BINARY_ASSET_EXTENSIONS)
+
+
 def _is_safe_repo_file_path(path: str) -> bool:
     if not path or "\x00" in path or path.startswith("/") or path.startswith("\\"):
         return False
     norm = path.replace("\\", "/")
     parts = norm.split("/")
-    if any(part in ("", ".", "..", ".git") for part in parts):
+    if any(part in ("", ".", "..", ".git", "node_modules") for part in parts):
         return False
     lower = norm.lower()
-    return not any(lower.endswith(ext) for ext in BINARY_EXTENSIONS)
+    return not any(lower.endswith(ext) for ext in BLOCKED_BINARY_EXTENSIONS)
 
 
 def _has_next_page(resp: httpx.Response, batch_len: int, per_page: int = 100) -> bool:
@@ -516,17 +568,108 @@ async def disconnect_github_account(
     return GitHubConnectionStatusResponse(connected=False, repository_count=0)
 
 
+@dataclass
+class _ExtractedEntry:
+    path: str
+    file_type: str  # text | binary | folder
+    language: str
+    text_content: str = ""
+    raw_bytes: bytes = b""
+
+
+def _classify_imported_bytes(path: str, raw_bytes: bytes) -> Optional[_ExtractedEntry]:
+    is_asset = _is_supported_binary_asset(path)
+    max_limit = MAX_IMPORT_ASSET_BYTES if is_asset else MAX_IMPORT_FILE_BYTES
+    if len(raw_bytes) > max_limit:
+        return None
+    if not is_asset:
+        try:
+            if b"\x00" in raw_bytes:
+                raise UnicodeDecodeError("utf-8", raw_bytes, 0, 1, "null byte")
+            text = raw_bytes.decode("utf-8")
+            return _ExtractedEntry(
+                path=path,
+                file_type="text",
+                language=_infer_file_language(path),
+                text_content=text,
+                raw_bytes=raw_bytes,
+            )
+        except UnicodeDecodeError:
+            return None
+    return _ExtractedEntry(
+        path=path,
+        file_type="binary",
+        language="binary",
+        text_content="",
+        raw_bytes=raw_bytes,
+    )
+
+
+def _extract_from_zipball(zip_bytes: bytes) -> Tuple[List[_ExtractedEntry], int]:
+    entries: List[_ExtractedEntry] = []
+    skipped = 0
+    seen_paths: set[str] = set()
+    dir_has_files: set[str] = set()
+    empty_dirs: List[str] = []
+
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        for info in zf.infolist():
+            raw_name = info.filename.replace("\\", "/")
+            # Strip GitHub's single top-level `<owner>-<repo>-<sha>/` archive folder
+            if "/" not in raw_name:
+                continue
+            rel = raw_name.split("/", 1)[1].strip("/")
+            if not rel:
+                continue
+            if info.is_dir():
+                if _is_safe_repo_file_path(f"{rel}/placeholder"):
+                    empty_dirs.append(rel)
+                continue
+            if not _is_safe_repo_file_path(rel) or rel in seen_paths:
+                skipped += 1
+                continue
+            if len(entries) >= MAX_IMPORT_FILES:
+                skipped += 1
+                continue
+
+            raw_data = zf.read(info)
+            classified = _classify_imported_bytes(rel, raw_data)
+            if not classified:
+                skipped += 1
+                continue
+
+            seen_paths.add(rel)
+            parts = rel.split("/")
+            for i in range(1, len(parts)):
+                dir_has_files.add("/".join(parts[:i]))
+            entries.append(classified)
+
+    for d in empty_dirs:
+        if d not in dir_has_files and d not in seen_paths and len(entries) < MAX_IMPORT_FILES:
+            seen_paths.add(d)
+            entries.append(_ExtractedEntry(path=d, file_type="folder", language="folder"))
+
+    return entries, skipped
+
+
 async def import_github_repository(
     repository_id: str,
     current_user: User,
     db: AsyncSession,
     provider_token: Optional[str] = None,
     custom_project_name: Optional[str] = None,
+    progress_cb: Optional[Callable[[str, int, str, int, int], None]] = None,
 ) -> GitHubImportResponse:
     """
-    Import a synchronized GitHub repository's default branch source files into a CodeSync project.
-    Prevents duplicate imports per user & GitHub repository ID.
+    Import a complete GitHub repository's default branch (all folders, nested files,
+    hidden config files, docs, and supported binary assets) into a CodeSync project.
     """
+    def _report(stage: str, step: int, msg: str, total: int = 0, processed: int = 0) -> None:
+        if progress_cb:
+            progress_cb(stage, step, msg, total, processed)
+
+    _report("connecting", 1, "Connecting to GitHub...", 0, 0)
+
     gh_repo: Optional[GitHubRepository] = None
     try:
         repo_uuid = UUID(repository_id)
@@ -553,7 +696,6 @@ async def import_github_repository(
             detail="GitHub repository not found in your synchronized repositories.",
         )
 
-    # Duplicate import check
     dup_res = await db.execute(
         select(Project).where(
             Project.owner_id == current_user.id,
@@ -584,25 +726,26 @@ async def import_github_repository(
     headers = _github_headers(clean_token)
     branch = gh_repo.default_branch or "main"
     imported_commit_sha = ""
-    imported_files: List[Tuple[str, str, str]] = []
+    extracted: List[_ExtractedEntry] = []
     skipped_count = 0
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        # Verify token/access against GitHub repository endpoint
+    async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
+        _report("fetching_tree", 2, "Fetching repository structure...", 0, 0)
         repo_resp = await client.get(
             f"{GITHUB_API_BASE}/repos/{gh_repo.full_name}",
             headers=headers,
         )
         _raise_for_github_error(repo_resp, f"verifying access to {gh_repo.full_name}")
+        repo_meta = repo_resp.json() if repo_resp.content else {}
+        branch = str(repo_meta.get("default_branch") or branch or "main")
 
         commit_resp = await client.get(
             f"{GITHUB_API_BASE}/repos/{gh_repo.full_name}/commits/{branch}",
             headers=headers,
         )
+        tree_items: List[Dict[str, Any]] = []
         if commit_resp.status_code in (404, 409):
-            # Empty repository with no commits yet
             imported_commit_sha = "empty"
-            tree_items: List[Dict[str, Any]] = []
         else:
             _raise_for_github_error(commit_resp, f"reading commit on branch {branch}")
             commit_data = commit_resp.json()
@@ -611,71 +754,99 @@ async def import_github_repository(
                 ((commit_data.get("commit") or {}).get("tree") or {}).get("sha")
                 or imported_commit_sha
             )
-            tree_resp = await client.get(
-                f"{GITHUB_API_BASE}/repos/{gh_repo.full_name}/git/trees/{tree_sha}",
+
+            # Strategy 1 (preferred): Download single zip archive for complete recursive tree + assets without N+1 rate limits
+            _report("downloading", 3, "Downloading files...", 0, 0)
+            zip_resp = await client.get(
+                f"{GITHUB_API_BASE}/repos/{gh_repo.full_name}/zipball/{branch}",
                 headers=headers,
-                params={"recursive": "1"},
             )
-            _raise_for_github_error(tree_resp, f"listing files for {gh_repo.full_name}")
-            tree_items = tree_resp.json().get("tree") or []
+            if zip_resp.status_code == 200 and zip_resp.content:
+                try:
+                    extracted, skipped_count = _extract_from_zipball(zip_resp.content)
+                    _report("downloading", 3, f"Downloaded {len(extracted)} files...", len(extracted), len(extracted))
+                except zipfile.BadZipFile:
+                    extracted = []
 
-        candidate_blobs: List[Tuple[str, str]] = []
-        for entry in tree_items:
-            if entry.get("type") != "blob":
-                continue
-            path = str(entry.get("path") or "")
-            size = int(entry.get("size") or 0)
-            sha = str(entry.get("sha") or "")
-            if not sha or not _is_safe_repo_file_path(path) or size > MAX_IMPORT_FILE_BYTES:
-                skipped_count += 1
-                continue
-            if len(candidate_blobs) >= MAX_IMPORT_FILES:
-                skipped_count += 1
-                continue
-            candidate_blobs.append((path, sha))
-
-        sem = asyncio.Semaphore(8)
-
-        async def _fetch_blob(path: str, sha: str) -> Optional[Tuple[str, str, str]]:
-            async with sem:
-                blob_resp = await client.get(
-                    f"{GITHUB_API_BASE}/repos/{gh_repo.full_name}/git/blobs/{sha}",
+            # Strategy 2 (fallback for non-zip responses / test mocks / partial endpoints): Recursive Git Trees + Blobs
+            if not extracted:
+                tree_resp = await client.get(
+                    f"{GITHUB_API_BASE}/repos/{gh_repo.full_name}/git/trees/{tree_sha}",
                     headers=headers,
+                    params={"recursive": "1"},
                 )
-                if blob_resp.status_code >= 400:
-                    return None
-                payload = blob_resp.json()
-                encoding = payload.get("encoding")
-                raw_content = payload.get("content") or ""
-                if encoding == "base64":
-                    try:
-                        decoded_bytes = base64.b64decode(raw_content)
-                        if b"\x00" in decoded_bytes:
+                _raise_for_github_error(tree_resp, f"listing files for {gh_repo.full_name}")
+                tree_payload = tree_resp.json()
+                tree_items = tree_payload.get("tree") or []
+
+                candidate_blobs: List[Tuple[str, str]] = []
+                for entry in tree_items:
+                    if entry.get("type") != "blob":
+                        continue
+                    path = str(entry.get("path") or "")
+                    size = int(entry.get("size") or 0)
+                    sha = str(entry.get("sha") or "")
+                    max_sz = MAX_IMPORT_ASSET_BYTES if _is_supported_binary_asset(path) else MAX_IMPORT_FILE_BYTES
+                    if not sha or not _is_safe_repo_file_path(path) or size > max_sz:
+                        skipped_count += 1
+                        continue
+                    if len(candidate_blobs) >= MAX_IMPORT_FILES:
+                        skipped_count += 1
+                        continue
+                    candidate_blobs.append((path, sha))
+
+                total_cand = len(candidate_blobs)
+                _report("downloading", 3, f"Downloading {total_cand} files...", total_cand, 0)
+                sem = asyncio.Semaphore(8)
+                processed_counter = 0
+
+                async def _fetch_blob(path: str, sha: str) -> Optional[_ExtractedEntry]:
+                    nonlocal processed_counter
+                    async with sem:
+                        blob_resp = await client.get(
+                            f"{GITHUB_API_BASE}/repos/{gh_repo.full_name}/git/blobs/{sha}",
+                            headers=headers,
+                        )
+                        if blob_resp.status_code in (401, 403, 429):
+                            _raise_for_github_error(blob_resp, f"downloading {path}")
+                        if blob_resp.status_code >= 400:
+                            processed_counter += 1
                             return None
-                        text = decoded_bytes.decode("utf-8")
-                    except (ValueError, UnicodeDecodeError):
-                        return None
-                else:
-                    text = str(raw_content)
-                return path, _infer_file_language(path), text
+                        payload = blob_resp.json()
+                        encoding = payload.get("encoding")
+                        raw_content = payload.get("content") or ""
+                        if encoding == "base64":
+                            try:
+                                decoded_bytes = base64.b64decode(raw_content)
+                            except ValueError:
+                                processed_counter += 1
+                                return None
+                        else:
+                            decoded_bytes = str(raw_content).encode("utf-8")
 
-        blob_results = await asyncio.gather(
-            *[_fetch_blob(path, sha) for path, sha in candidate_blobs]
-        )
-        for item in blob_results:
-            if item is None:
-                skipped_count += 1
-            else:
-                imported_files.append(item)
+                        processed_counter += 1
+                        _report("downloading", 3, f"Downloading files ({processed_counter}/{total_cand})...", total_cand, processed_counter)
+                        return _classify_imported_bytes(path, decoded_bytes)
 
-    if not imported_files:
-        imported_files.append(
-            (
-                "README.md",
-                "markdown",
-                f"# {gh_repo.full_name}\n\nImported from GitHub ({branch}).\n",
-            )
-        )
+                blob_results = await asyncio.gather(
+                    *[_fetch_blob(path, sha) for path, sha in candidate_blobs]
+                )
+                for item in blob_results:
+                    if item is None:
+                        skipped_count += 1
+                    else:
+                        extracted.append(item)
+
+                if tree_items and not extracted:
+                    raise HTTPException(
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                        detail=(
+                            f"Could not download any supported files from {gh_repo.full_name}. "
+                            "Check repository permissions or GitHub API limits and retry."
+                        ),
+                    )
+
+    _report("saving", 4, "Saving project files...", len(extracted), len(extracted))
 
     base_name = (custom_project_name or gh_repo.repository_name).strip()[:100]
     project_name = base_name
@@ -718,47 +889,183 @@ async def import_github_repository(
         )
     )
 
-    for path, lang, content in imported_files:
-        content_hash = compute_sha256(content)
-        pf = ProjectFile(
-            project_id=project.id,
-            name=filename_from_path(path),
-            path=path,
-            language=lang,
-            content=content,
-            content_hash=content_hash,
-            revision=1,
-            updated_by=current_user.id,
-            last_modified_by=current_user.id,
-        )
-        db.add(pf)
-        await db.flush()
-        db.add(
-            FileSnapshot(
-                file_id=pf.id,
-                revision=1,
-                text_content=content,
-                version_hash=content_hash,
-            )
-        )
-        db.add(
-            SourceRevisionEvent(
+    created_files: List[ProjectFile] = []
+    try:
+        for item in extracted:
+            if item.file_type == "binary":
+                storage_key = save_binary_asset(project.id, item.path, item.raw_bytes)
+                content_hash = compute_bytes_sha256(item.raw_bytes)
+                file_size = len(item.raw_bytes)
+                mime_type = guess_mime_type(item.path)
+                content_val = ""
+            elif item.file_type == "folder":
+                storage_key = None
+                content_hash = compute_sha256("")
+                file_size = 0
+                mime_type = None
+                content_val = ""
+            else:
+                storage_key = None
+                content_hash = compute_sha256(item.text_content)
+                file_size = len(item.raw_bytes) if item.raw_bytes else len(item.text_content.encode("utf-8"))
+                mime_type = guess_mime_type(item.path)
+                content_val = item.text_content
+
+            pf = ProjectFile(
                 project_id=project.id,
-                file_id=pf.id,
+                name=filename_from_path(item.path),
+                path=item.path,
+                parent_dir=parent_dir_from_path(item.path),
+                file_type=item.file_type,
+                language=item.language,
+                content=content_val,
+                content_hash=content_hash,
+                file_size=file_size,
+                storage_path=storage_key,
+                mime_type=mime_type,
                 revision=1,
                 updated_by=current_user.id,
-                previous_content="",
-                new_content=content,
-                change_summary=f"Imported {path} from {gh_repo.full_name}",
+                last_modified_by=current_user.id,
             )
+            db.add(pf)
+            created_files.append(pf)
+
+        await db.flush()
+
+        for pf in created_files:
+            if pf.file_type == "text":
+                db.add(
+                    FileSnapshot(
+                        file_id=pf.id,
+                        revision=1,
+                        text_content=pf.content,
+                        version_hash=pf.content_hash,
+                    )
+                )
+                db.add(
+                    SourceRevisionEvent(
+                        project_id=project.id,
+                        file_id=pf.id,
+                        revision=1,
+                        updated_by=current_user.id,
+                        previous_content="",
+                        new_content=pf.content,
+                        change_summary=f"Imported {pf.path} from {gh_repo.full_name}",
+                    )
+                )
+
+        _report("preparing", 5, "Preparing workspace...", len(created_files), len(created_files))
+        sync_project_workspace(project.id, created_files)
+
+        await record_activity(
+            db,
+            project_id=project.id,
+            actor_user_id=current_user.id,
+            event_type="github_imported",
+            description=f"imported {len(created_files)} files from {gh_repo.full_name}",
+            meta={"github_full_name": gh_repo.full_name, "imported_files_count": len(created_files)},
         )
 
-    await db.commit()
-    await db.refresh(project)
+        await db.commit()
+        await db.refresh(project)
+    except Exception:
+        await db.rollback()
+        cleanup_project_storage(project.id)
+        raise
 
     serialized = await _serialize_project(project, db, current_user.id)
+    _report("completed", 6, f"Imported {len(created_files)} files successfully.", len(created_files), len(created_files))
     return GitHubImportResponse(
         project=serialized,
-        imported_files_count=len(imported_files),
+        imported_files_count=len(created_files),
         skipped_files_count=skipped_count,
+    )
+
+
+async def start_github_import_job(
+    repository_id: str,
+    current_user: User,
+    provider_token: Optional[str] = None,
+    custom_project_name: Optional[str] = None,
+) -> GitHubImportProgressResponse:
+    """Launch an async GitHub repository import job and return initial progress state."""
+    job_id = str(uuid_mod.uuid4())
+    job = ImportJobState(
+        job_id=job_id,
+        user_id=str(current_user.id),
+        repository_id=repository_id,
+    )
+    _import_jobs[job_id] = job
+    user_id = current_user.id
+
+    def _cb(stage: str, step: int, msg: str, total: int, processed: int) -> None:
+        job.stage = stage
+        job.step_index = step
+        job.message = msg
+        job.total_files = total
+        job.processed_files = processed
+
+    async def _runner() -> None:
+        async with AsyncSessionLocal() as session:
+            u_res = await session.execute(select(User).where(User.id == user_id))
+            user_obj = u_res.scalar_one_or_none()
+            if not user_obj:
+                job.status = "failed"
+                job.error = "Authenticated user session not found."
+                return
+            try:
+                result = await import_github_repository(
+                    repository_id=repository_id,
+                    current_user=user_obj,
+                    db=session,
+                    provider_token=provider_token,
+                    custom_project_name=custom_project_name,
+                    progress_cb=_cb,
+                )
+                job.status = "completed"
+                job.stage = "completed"
+                job.step_index = 6
+                job.imported_files_count = result.imported_files_count
+                job.skipped_files_count = result.skipped_files_count
+                job.message = f"Imported {result.imported_files_count} files successfully."
+                job.result = result
+            except HTTPException as exc:
+                job.status = "failed"
+                detail = exc.detail
+                if isinstance(detail, dict):
+                    job.error = str(detail.get("message") or detail)
+                else:
+                    job.error = str(detail)
+                job.message = job.error
+            except Exception as exc:
+                job.status = "failed"
+                job.error = f"Repository import failed: {exc}"
+                job.message = job.error
+
+    asyncio.create_task(_runner())
+    return _serialize_job(job)
+
+
+def get_github_import_job(job_id: str, current_user: User) -> GitHubImportProgressResponse:
+    job = _import_jobs.get(job_id)
+    if not job or job.user_id != str(current_user.id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Import job not found.")
+    return _serialize_job(job)
+
+
+def _serialize_job(job: ImportJobState) -> GitHubImportProgressResponse:
+    return GitHubImportProgressResponse(
+        job_id=job.job_id,
+        repository_id=job.repository_id,
+        status=job.status,
+        stage=job.stage,
+        step_index=job.step_index,
+        total_steps=job.total_steps,
+        message=job.message,
+        total_files=job.total_files,
+        processed_files=job.processed_files,
+        imported_files_count=job.imported_files_count,
+        skipped_files_count=job.skipped_files_count,
+        error=job.error,
+        result=job.result,
     )

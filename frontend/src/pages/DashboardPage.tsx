@@ -35,6 +35,7 @@ import { isSupabaseConfigured } from '../lib/supabase';
 import type {
   ActivityEventItem,
   GitHubConnectionStatus,
+  GitHubImportProgressResponse,
   GitHubRepository,
   Invitation,
   Project,
@@ -151,6 +152,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
   const [ghConnecting, setGhConnecting] = useState<boolean>(false);
   const [ghModalOpen, setGhModalOpen] = useState<boolean>(false);
   const [importingRepoId, setImportingRepoId] = useState<string | null>(null);
+  const [importProgress, setImportProgress] = useState<GitHubImportProgressResponse | null>(null);
   const [ghFeedback, setGhFeedback] = useState<{
     type: 'success' | 'error' | 'info' | 'warning';
     text: string;
@@ -424,12 +426,42 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
 
   const handleImportGitHubRepo = async (repo: GitHubRepository) => {
     setImportingRepoId(repo.id);
+    setImportProgress({
+      job_id: 'pending',
+      repository_id: repo.id,
+      status: 'running',
+      stage: 'connecting',
+      step_index: 1,
+      total_steps: 6,
+      message: 'Connecting to GitHub...',
+      total_files: 0,
+      processed_files: 0,
+      imported_files_count: 0,
+      skipped_files_count: 0,
+    });
     setGhFeedback({
       type: 'info',
       text: `Importing ${repo.full_name} (${repo.default_branch}) into CodeSync...`,
     });
     try {
-      const result = await githubApi.importRepository(repo.id, githubProviderToken);
+      const initialJob = await githubApi.startImportJob(repo.id, githubProviderToken);
+      setImportProgress(initialJob);
+      let latest = initialJob;
+
+      while (latest.status === 'running') {
+        await new Promise((r) => window.setTimeout(r, 450));
+        latest = await githubApi.getImportProgress(initialJob.job_id);
+        setImportProgress(latest);
+      }
+
+      if (latest.status === 'failed' || !latest.result) {
+        const errMsg = latest.error || 'Failed to import GitHub repository.';
+        setGhFeedback({ type: 'error', text: errMsg });
+        await loadData();
+        return;
+      }
+
+      const result = latest.result;
       setProjects((prev) => [result.project, ...prev]);
       setGhRepos((prev) =>
         prev.map((item) =>
@@ -444,7 +476,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
       );
       setGhFeedback({
         type: 'success',
-        text: `Imported ${result.imported_files_count} files from ${repo.full_name}. Opening IDE...`,
+        text: `Imported ${result.imported_files_count} files successfully from ${repo.full_name}.`,
       });
       navigate(`/projects/${result.project.id}/ide`);
     } catch (err: any) {
@@ -466,6 +498,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
       }
     } finally {
       setImportingRepoId(null);
+      setImportProgress(null);
     }
   };
 
@@ -1102,6 +1135,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
             onImport={handleImportGitHubRepo}
             onOpenProject={(projectId) => navigate(`/projects/${projectId}/ide`)}
             importingRepoId={importingRepoId}
+            importProgress={importProgress}
             importedProjectsByGithubId={importedProjectsByGithubId}
           />
 
@@ -1312,8 +1346,16 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
         <CodeSyncLoader
           overlay
           fullscreen
-          message={CODESYNC_LOADING_MESSAGES.import}
-          subtitle="Importing repository files into your CodeSync workspace."
+          message={importProgress?.message || CODESYNC_LOADING_MESSAGES.import}
+          subtitle={
+            importProgress
+              ? `Step ${importProgress.step_index} of ${importProgress.total_steps}${
+                  importProgress.total_files > 0
+                    ? ` • ${importProgress.processed_files}/${importProgress.total_files} files`
+                    : ''
+                }`
+              : 'Importing repository files into your CodeSync workspace.'
+          }
         />
       )}
     </WorkspaceShell>

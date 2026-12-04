@@ -11,6 +11,11 @@ class FileCreate(BaseModel):
     path: str = Field(..., min_length=1, max_length=500)
     language: Optional[str] = None
     content: str = ""
+    file_type: str = "text"  # text | folder
+
+
+class FolderCreate(BaseModel):
+    path: str = Field(..., min_length=1, max_length=500)
 
 
 class FileUpdate(BaseModel):
@@ -30,9 +35,14 @@ class FileResponse(BaseModel):
     project_id: UUID
     name: str
     path: str
+    parent_dir: str = ""
+    file_type: str = "text"
     language: str
     content: str
     content_hash: str
+    file_size: int = 0
+    storage_path: Optional[str] = None
+    mime_type: Optional[str] = None
     revision: int
     updated_by: Optional[UUID] = None
     last_modified_by: Optional[UUID] = None
@@ -41,6 +51,25 @@ class FileResponse(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class DiagnosticItem(BaseModel):
+    file_path: str
+    line: int = 1
+    column: int = 1
+    severity: str = "error"  # error | warning
+    message: str
+    source: str = "syntax"
+
+
+class DiagnosticsRequest(BaseModel):
+    file_id: Optional[UUID] = None
+    file_path: Optional[str] = None
+    content: Optional[str] = None
+
+
+class DiagnosticsResponse(BaseModel):
+    diagnostics: List[DiagnosticItem]
 
 
 class RevisionEventResponse(BaseModel):

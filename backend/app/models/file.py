@@ -31,6 +31,11 @@ def filename_from_path(path: str) -> str:
     return clean.rsplit("/", 1)[-1] if "/" in clean else clean
 
 
+def parent_dir_from_path(path: str) -> str:
+    clean = path.strip().strip("/")
+    return clean.rsplit("/", 1)[0] if "/" in clean else ""
+
+
 class ProjectFile(Base):
     __tablename__ = "files"
 
@@ -38,9 +43,14 @@ class ProjectFile(Base):
     project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
     name = Column(String(255), nullable=False, default="")
     path = Column(String(500), nullable=False)
+    parent_dir = Column(String(500), nullable=False, default="")
+    file_type = Column(String(20), nullable=False, default="text")  # text | binary | folder
     language = Column(String(40), nullable=False, default="python")
     content = Column(Text, nullable=False, default="")
     content_hash = Column(String(64), nullable=False)
+    file_size = Column(Integer, nullable=False, default=0)
+    storage_path = Column(String(600), nullable=True)
+    mime_type = Column(String(120), nullable=True)
     revision = Column(Integer, nullable=False, default=1)
     updated_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     last_modified_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)

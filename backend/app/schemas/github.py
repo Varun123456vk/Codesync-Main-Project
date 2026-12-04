@@ -69,3 +69,19 @@ class GitHubImportResponse(BaseModel):
     project: ProjectResponse
     imported_files_count: int
     skipped_files_count: int
+
+
+class GitHubImportProgressResponse(BaseModel):
+    job_id: str
+    repository_id: str
+    status: str  # running | completed | failed
+    stage: str
+    step_index: int
+    total_steps: int
+    message: str
+    total_files: int = 0
+    processed_files: int = 0
+    imported_files_count: int = 0
+    skipped_files_count: int = 0
+    error: Optional[str] = None
+    result: Optional[GitHubImportResponse] = None

@@ -345,4 +345,40 @@
 - **Frontend Lint & Build (`npm.cmd run lint; npm.cmd run build`)**: `oxlint` `Found 36 warnings and 0 errors` (45 files); `tsc -b && vite build` (`2851 modules transformed`, built in `7.90s`).
 - **Playwright Headless Chrome Verification**: Verified `/auth/callback` renders `[data-testid="codesync-loader"]` with `/logo-mark.png` (`1091x1091`), animated keyframes (`codesync-sync-orbit`, `codesync-logo-breathe`, `codesync-wordmark-enter`), clean dismissal after completion, zero errors across `/login`, `/register`, and `/settings` redirect, plus `npm.cmd run test:e2e` (`1 passed, 1 credential-gated skipped`).
 
+---
+
+## Complete IDE Functionality & GitHub Repository Import Fix
+
+### Architectural Decisions
+1. **Unified Hierarchical File & Binary Asset Storage (`f8a1c3d5e902`, `project_storage.py`, `files.py`)**:
+   - Extended `files` with `parent_dir`, `file_type` (`text` | `binary` | `folder`), `file_size`, `storage_path`, and `mime_type`. Supported binary assets (images/fonts/PDFs up to `4 MB`) are stored safely under `storage/projects/{project_id}/blobs/` and streamed via `/files/{id}/raw`, while source files maintain `1 MB` limits and `FileSnapshot` history.
+   - Added explicit `/folders`, recursive folder rename/delete, real-time WebSocket broadcasts (`file_created`, `folder_created`, `file_renamed`, `file_deleted`, `folder_deleted`), and compiler-backed `POST /projects/{id}/diagnostics` (Python `ast.parse`, `json.loads`, `node --check`).
+2. **Archive-First Complete GitHub Repository Import (`github_service.py`, `routes/github.py`)**:
+   - Identified that previous imports used N+1 `/git/blobs` requests prone to secondary rate limits and silently fell back to inserting a placeholder `README.md` when blobs failed. Switched to single-request `zipball/{branch}` archive extraction (preserving all folders, nested files, hidden dotfiles like `.gitignore`, lockfiles, docs, and supported assets) with recursive Git Trees fallback, atomic rollback on errors, and 6-step tracked progress (`POST /import/start` + `GET /imports/{job_id}`).
+3. **Sandboxed Workspace Terminal & Separated IDE Panels (`workspace_runner.py`, `runs.py`, `IdePage.tsx`, `ProjectExplorer.tsx`)**:
+   - Added isolated child-process terminal execution (`/ws/projects/{id}/terminal`, `/terminal/exec`, `/terminal/stop`) rooted inside `storage/workspaces/{project_id}` with stripped environment, traversal protection, allowlisted runtimes (`python`, `node`, `npm`, `npx`, `pytest`), and jailed builtins (`pwd`, `ls`, `cd`, `cat`, `mkdir`, `touch`, `clear`).
+   - Added Run validation rejecting documentation (`"This file is documentation and cannot be executed."`), separated **Terminal**, **Output**, **Problems** (click-to-jump lines), and **Debug Console** (interactive eval), and made the bottom panel expandable and drag-resizable.
+
+### Files Created
+- `codesync/backend/alembic/versions/f8a1c3d5e902_ide_folders_binary_storage.py`
+- `codesync/backend/app/services/project_storage.py`
+- `codesync/backend/app/execution/workspace_runner.py`
+- `codesync/backend/tests/test_ide_github_terminal.py`
+- `codesync/frontend/src/tests/ideFunctional.test.tsx`
+
+### Files Modified
+- `codesync/backend/app/models/file.py`, `app/schemas/file.py`, `app/schemas/github.py`
+- `codesync/backend/app/api/routes/files.py`, `projects.py`, `github.py`, `runs.py`, `debug.py`, `ws.py`, `notifications.py`
+- `codesync/backend/app/integrations/github_service.py`, `app/execution/run_service.py`, `app/execution/sandbox_manager.py`
+- `codesync/frontend/src/types/index.ts`, `src/services/api.ts`
+- `codesync/frontend/src/components/ide/ProjectExplorer.tsx`, `src/components/ide/CollaborativeCodeEditor.tsx`, `src/components/github/GitHubRepositoriesSection.tsx`
+- `codesync/frontend/src/pages/DashboardPage.tsx`, `src/pages/IdePage.tsx`
+- `codesync/docs/IMPLEMENTATION_STATUS.md`, `codesync/docs/DEVELOPMENT_LOG.md`
+
+### Verification Runs
+- **Backend pytest (`.\venv\Scripts\pytest.exe -v --tb=short`)**: `25 passed, 2 skipped, 1 warning in 113.70s` (`test_ide_github_terminal.py`: 3/3 passed).
+- **Live GitHub Repo Check**: Verified `Varun123456vk/front-End-design` zipball extraction (`HTTP 200`, `9` files extracted, `0` skipped).
+- **Frontend (`npm.cmd test -- --run; npm.cmd run lint; npm.cmd run build`)**: Vitest `3 files, 12 passed`; `oxlint` `0 errors` (`42 warnings` across 46 files); `tsc -b && vite build` `2851 modules` built in `5.99s`.
+- **Playwright Chrome E2E (`npm.cmd run test:e2e`)**: `1 passed, 1 credential-gated skipped`.
+
 

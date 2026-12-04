@@ -13,7 +13,8 @@ from app.db.database import get_db
 from app.api.deps import get_current_user, verify_project_access
 from app.models.user import User, ProjectMember, MemberRole
 from app.models.project import Project
-from app.models.file import ProjectFile, FileSnapshot, compute_sha256, filename_from_path
+from app.models.file import ProjectFile, FileSnapshot, compute_sha256, filename_from_path, parent_dir_from_path
+from app.services.project_storage import cleanup_project_storage
 from app.models.invitation import Invitation
 from app.models.revision import SourceRevisionEvent
 from app.models.workspace import ActivityEvent, ProjectRecentAccess
@@ -223,9 +224,12 @@ async def create_project(
             project_id=project.id,
             name=filename_from_path(path),
             path=path,
+            parent_dir=parent_dir_from_path(path),
+            file_type="text",
             language=lang,
             content=content,
             content_hash=content_hash,
+            file_size=len(content.encode("utf-8")),
             revision=1,
             updated_by=current_user.id,
             last_modified_by=current_user.id,
@@ -378,6 +382,7 @@ async def delete_project(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the project owner can delete this project")
     await db.delete(project)
     await db.commit()
+    cleanup_project_storage(project_id)
     return None
 
 
