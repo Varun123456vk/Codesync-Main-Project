@@ -124,6 +124,91 @@ body {
   transform: scale(0.985);
 }
 
+@keyframes codesync-logo-enter {
+  0% {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes codesync-logo-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.032);
+  }
+}
+
+@keyframes codesync-sync-orbit {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes codesync-wordmark-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes codesync-message-fade {
+  0% {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes codesync-track-glide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.codesync-logo-enter {
+  animation: codesync-logo-enter 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.codesync-logo-breathe {
+  animation: codesync-logo-breathe 1.8s ease-in-out 480ms infinite;
+}
+
+.codesync-sync-orbit {
+  animation: codesync-sync-orbit 3.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.codesync-wordmark-enter {
+  animation: codesync-wordmark-enter 500ms cubic-bezier(0.22, 1, 0.36, 1) 90ms both;
+}
+
+.codesync-message-fade {
+  animation: codesync-message-fade 280ms ease-out both;
+}
+
+.codesync-track-glide {
+  animation: codesync-track-glide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 a:focus-visible,
 button:focus-visible,
 input:focus-visible,
@@ -138,6 +223,12 @@ textarea:focus-visible {
     animation: none !important;
     background: #ede6da;
   }
+  .codesync-logo-enter,
+  .codesync-logo-breathe,
+  .codesync-sync-orbit,
+  .codesync-wordmark-enter,
+  .codesync-message-fade,
+  .codesync-track-glide,
   .animate-spin,
   .animate-pulse,
   .animate-bounce {

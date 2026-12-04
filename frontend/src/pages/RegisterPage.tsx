@@ -21,6 +21,10 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
+import {
+  CODESYNC_LOADING_MESSAGES,
+  CodeSyncLoader,
+} from '../components/common/CodeSyncLoader';
 import { GitHubIcon } from '../components/common/GitHubIcon';
 import { GitHubConnectModal } from '../components/github/GitHubConnectModal';
 import { ButtonLoader } from '../components/common/LoadingStates';
@@ -524,6 +528,15 @@ export const RegisterPage: React.FC = () => {
         busy={githubLoading}
         title="Continue with GitHub"
       />
+
+      {(loading || githubLoading) && (
+        <CodeSyncLoader
+          overlay
+          fullscreen
+          message={CODESYNC_LOADING_MESSAGES.auth}
+          subtitle="Creating your CodeSync workspace account..."
+        />
+      )}
     </div>
   );
 };

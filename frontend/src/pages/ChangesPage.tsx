@@ -240,7 +240,7 @@ export const ChangesPage: React.FC = () => {
 
           {loading ? (
             <div className="max-w-[820px] w-full mx-auto space-y-4">
-              <PageLoading fullScreen={false} message="Synchronizing changes..." />
+              <PageLoading fullScreen={false} message="Synchronizing shared documents..." />
               <SkeletonCard lines={4} />
             </div>
           ) : viewMode === 'notification' ? (

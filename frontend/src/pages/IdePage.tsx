@@ -63,6 +63,11 @@ import {
   EditorLoading,
   ErrorState,
 } from '../components/common/LoadingStates';
+import {
+  CODESYNC_LOADING_MESSAGES,
+  CodeSyncLoader,
+} from '../components/common/CodeSyncLoader';
+import { CodeSyncInlineLoader } from '../components/common/CodeSyncInlineLoader';
 import { ProjectExplorer } from '../components/ide/ProjectExplorer';
 import { CollaborativeCodeEditor } from '../components/ide/CollaborativeCodeEditor';
 import { VariablesPanel } from '../components/ide/VariablesPanel';
@@ -1445,9 +1450,12 @@ export const IdePage: React.FC = () => {
       {/* Main 3-Pane IDE Body */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {workspaceLoading && files.length === 0 && (
-          <EditorLoading
-            message="Loading project workspace..."
+          <CodeSyncLoader
+            fullscreen={false}
             dark={editorTheme === 'terra-dark'}
+            message={CODESYNC_LOADING_MESSAGES.project}
+            subtitle="Connecting your workspace and synchronizing shared documents..."
+            className="absolute inset-0 z-30 min-h-0 h-full backdrop-blur-[1px]"
           />
         )}
         {/* Left Explorer */}
@@ -1832,6 +1840,11 @@ export const IdePage: React.FC = () => {
           <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
             {rightTab === 'debugger' ? (
               <>
+                {startingDebug && (
+                  <div className="p-2.5 rounded-[10px] bg-white border border-[#E6DED1]">
+                    <CodeSyncInlineLoader message={CODESYNC_LOADING_MESSAGES.debug} />
+                  </div>
+                )}
                 <div className="bg-white rounded-[12px] border border-[#E6DED1] p-3 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="font-mono-code text-[10.5px] font-semibold uppercase tracking-wider text-[#6F7169]">

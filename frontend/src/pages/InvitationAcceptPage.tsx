@@ -94,7 +94,11 @@ export const InvitationAcceptPage: React.FC = () => {
         {loading || authLoading ? (
           <PageLoading
             fullScreen={false}
-            message="Verifying your CodeSync invitation..."
+            message={
+              authLoading
+                ? 'Verifying your session...'
+                : 'Preparing your project...'
+            }
           />
         ) : error && !preview ? (
           <div className="space-y-4 py-2">

@@ -27,6 +27,7 @@ import {
   StatusBadge,
 } from '../common/TerraUI';
 import { EmptyState, GitHubLoading } from '../common/LoadingStates';
+import { CodeSyncInlineLoader } from '../common/CodeSyncInlineLoader';
 
 interface GitHubRepositoriesSectionProps {
   connection: GitHubConnectionStatus;
@@ -359,13 +360,20 @@ export const GitHubRepositoriesSection: React.FC<
         </div>
       )}
 
+      {/* Repository Import Inline Feedback */}
+      {importingRepoId && (
+        <div className="p-3 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1]">
+          <CodeSyncInlineLoader message="Importing repository..." />
+        </div>
+      )}
+
       {/* Repository List States */}
       {loading || syncing ? (
         <GitHubLoading
           message={
             syncing
-              ? 'Synchronizing GitHub repositories...'
-              : 'Fetching GitHub repositories...'
+              ? 'Synchronizing shared documents...'
+              : 'Fetching your repositories...'
           }
         />
       ) : !connection.connected ? (

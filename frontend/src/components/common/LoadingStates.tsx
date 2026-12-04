@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, FolderOpen, Loader2, RefreshCw } from 'lucide-react';
-import { CodeSyncLogo } from './CodeSyncLogo';
+import { CodeSyncLoader } from './CodeSyncLoader';
+import { CodeSyncInlineLoader } from './CodeSyncInlineLoader';
 
 interface SpinnerProps {
   size?: number;
@@ -57,23 +58,11 @@ export const PageLoading: React.FC<{
   subtitle,
   fullScreen = true,
 }) => (
-  <div
-    role="status"
-    aria-live="polite"
-    aria-busy="true"
-    className={`${
-      fullScreen ? 'min-h-screen' : 'min-h-[320px] py-12'
-    } w-full flex flex-col items-center justify-center gap-3.5 bg-[#FAF6F0] px-4 text-center`}
-  >
-    <CodeSyncLogo size={38} showWordmark={false} />
-    <div className="inline-flex items-center gap-2.5 text-[14px] font-medium text-[#242821]">
-      <MinimalSpinner size={17} className="text-[#4A7C59]" />
-      <span>{message}</span>
-    </div>
-    {subtitle && (
-      <p className="text-[12.5px] text-[#6F7169] max-w-[380px]">{subtitle}</p>
-    )}
-  </div>
+  <CodeSyncLoader
+    message={message}
+    subtitle={subtitle}
+    fullscreen={fullScreen}
+  />
 );
 
 /**
@@ -110,20 +99,11 @@ export const InlineLoader: React.FC<{
   className?: string;
   tone?: 'default' | 'light';
 }> = ({ text = 'Loading...', className = '', tone = 'default' }) => (
-  <span
-    role="status"
-    aria-live="polite"
-    aria-busy="true"
-    className={`inline-flex items-center gap-2 text-[12.5px] font-medium ${
-      tone === 'light' ? 'text-[#C8D6CD]' : 'text-[#4E5149]'
-    } ${className}`}
-  >
-    <MinimalSpinner
-      size={13}
-      className={tone === 'light' ? 'text-[#78A886]' : 'text-[#4A7C59]'}
-    />
-    <span>{text}</span>
-  </span>
+  <CodeSyncInlineLoader
+    message={text}
+    dark={tone === 'light'}
+    className={className}
+  />
 );
 
 /**
@@ -239,23 +219,14 @@ export const SkeletonProjectExplorer: React.FC = () => (
 export const EditorLoading: React.FC<{
   message?: string;
   dark?: boolean;
-}> = ({ message = 'Opening file...', dark = false }) => (
-  <div
-    role="status"
-    aria-live="polite"
-    aria-busy="true"
-    className={`absolute inset-0 z-20 flex flex-col items-center justify-center gap-2.5 px-4 text-center backdrop-blur-[1px] ${
-      dark
-        ? 'bg-[#111714]/88 text-[#D1DDD5]'
-        : 'bg-[#FAF6F0]/88 text-[#242821]'
-    }`}
-  >
-    <MinimalSpinner
-      size={20}
-      className={dark ? 'text-[#78A886]' : 'text-[#4A7C59]'}
-    />
-    <span className="text-[13px] font-medium">{message}</span>
-  </div>
+}> = ({ message = 'Connecting your workspace...', dark = false }) => (
+  <CodeSyncLoader
+    message={message}
+    fullscreen={false}
+    size="sm"
+    dark={dark}
+    className="absolute inset-0 z-20 backdrop-blur-[1px] min-h-0 h-full"
+  />
 );
 
 /**
@@ -263,9 +234,9 @@ export const EditorLoading: React.FC<{
  */
 export const GitHubLoading: React.FC<{
   message?: string;
-}> = ({ message = 'Fetching GitHub repositories...' }) => (
+}> = ({ message = 'Fetching your repositories...' }) => (
   <div role="status" aria-live="polite" aria-busy="true" className="space-y-3">
-    <InlineLoader text={message} />
+    <CodeSyncInlineLoader message={message} />
     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
       {[1, 2, 3, 4].map((n) => (
         <SkeletonCard key={n} lines={2} className="!p-4" />

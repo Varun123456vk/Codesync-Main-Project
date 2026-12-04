@@ -20,6 +20,10 @@ import { useAuth } from '../context/AuthContext';
 import { authService } from '../services/authService';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
+import {
+  CODESYNC_LOADING_MESSAGES,
+  CodeSyncLoader,
+} from '../components/common/CodeSyncLoader';
 import { GitHubIcon } from '../components/common/GitHubIcon';
 import { GitHubConnectModal } from '../components/github/GitHubConnectModal';
 import { ButtonLoader } from '../components/common/LoadingStates';
@@ -499,6 +503,15 @@ export const LoginPage: React.FC = () => {
         busy={githubLoading}
         title="Continue with GitHub"
       />
+
+      {(loading || googleLoading || githubLoading) && (
+        <CodeSyncLoader
+          overlay
+          fullscreen
+          message={CODESYNC_LOADING_MESSAGES.auth}
+          subtitle="Signing into your CodeSync account..."
+        />
+      )}
     </div>
   );
 };

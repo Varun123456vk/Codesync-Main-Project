@@ -13,7 +13,10 @@ import { DebugWorkspacePage } from './pages/DebugWorkspacePage';
 import { ChangesPage } from './pages/ChangesPage';
 import { InvitationAcceptPage } from './pages/InvitationAcceptPage';
 import { SettingsPage } from './pages/SettingsPage';
-import { PageLoading } from './components/common/LoadingStates';
+import {
+  CODESYNC_LOADING_MESSAGES,
+  CodeSyncLoader,
+} from './components/common/CodeSyncLoader';
 import { getRedirectFromSearch } from './utils/authRedirect';
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
@@ -21,7 +24,12 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
 }) => {
   const { isAuthenticated, loading, passwordRecoveryMode } = useAuth();
   if (loading) {
-    return <PageLoading message="Loading your workspace..." />;
+    return (
+      <CodeSyncLoader
+        fullscreen
+        message={CODESYNC_LOADING_MESSAGES.auth}
+      />
+    );
   }
   if (passwordRecoveryMode) {
     return <Navigate to="/reset-password" replace />;
@@ -37,7 +45,12 @@ const PublicOnlyRoute: React.FC<{ children: React.ReactNode }> = ({
 }) => {
   const { isAuthenticated, loading } = useAuth();
   if (loading) {
-    return <PageLoading message="Loading CodeSync..." />;
+    return (
+      <CodeSyncLoader
+        fullscreen
+        message={CODESYNC_LOADING_MESSAGES.startup}
+      />
+    );
   }
   if (isAuthenticated) {
     const safeTarget = getRedirectFromSearch(window.location.search);

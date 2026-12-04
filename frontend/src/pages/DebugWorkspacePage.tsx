@@ -467,7 +467,7 @@ export const DebugWorkspacePage: React.FC = () => {
         <div className="flex-1 flex min-h-0 mt-2 border-t border-[#E6DED1] overflow-hidden">
           <PageLoading
             fullScreen={false}
-            message="Loading debugger..."
+            message="Initializing debugging session..."
             subtitle="Fetching source files, breakpoints, and debug state."
           />
         </div>
@@ -699,7 +699,7 @@ export const DebugWorkspacePage: React.FC = () => {
           <div className="flex-1 overflow-y-auto p-3 space-y-4 text-[12px]" aria-busy={busyAction || undefined}>
             {busyAction && (
               <InlineLoader
-                text={session ? 'Updating debug state...' : 'Initializing debugger...'}
+                text={session ? 'Updating debug state...' : 'Initializing debugging session...'}
                 className="px-2 py-1.5 rounded-[8px] bg-white border border-[#E6DED1]"
               />
             )}

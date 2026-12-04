@@ -307,4 +307,42 @@
 - **Frontend Lint & Build (`npm.cmd run lint; npm.cmd run build`)**: `oxlint` `Found 35 warnings and 0 errors` (43 files); `tsc -b && vite build` (`2849 modules transformed`, built in `5.19s`).
 - **Playwright Headless Chrome Verification**: `verify_loading_ui.mjs` verified `/login`, `/register`, and `/settings` redirect settle with `0` active `progressbar` elements and `0` page/console errors; `npm.cmd run test:e2e` reported `1 passed, 1 skipped` (credential-gated dual-user test skipped).
 
+---
+
+## Branded Animated CodeSync Logo Loader
+
+### Architectural Decisions
+1. **Branded Full-Screen & Inline Loaders (`CodeSyncLoader.tsx`, `CodeSyncInlineLoader.tsx`, `theme.css`)**:
+   - Used the official standalone `/logo-mark.png` emblem framed by smoothly orbiting green (`#4A7C59`) and blue (`#2563EB`) SVG synchronization arrow arcs, gentle `1.8 s` scale breathing pulse, animated `CodeSync` wordmark, hairline progress glide track, and `@media (prefers-reduced-motion: reduce)` fallbacks.
+   - Retained compact button spinners inside `ButtonLoader` while routing `PageLoading`, `EditorLoading`, `GitHubLoading`, and `InlineLoader` through the branded loader components.
+2. **Dynamic Context Messaging & Shared Lifecycle (`LoadingContext.tsx`, Routes & Workspaces)**:
+   - Integrated exact context messages (`CODESYNC_LOADING_MESSAGES`) across app startup, Supabase session verification, login/registration submission overlays, OAuth callbacks, dashboard workspace load, project IDE opening, file switching, GitHub repository fetch & import, debugging initialization, and revision sync, with failsafe cleanup (`8000 ms`) preventing infinite loaders.
+
+### Files Created
+- `codesync/frontend/src/components/common/CodeSyncLoader.tsx`
+- `codesync/frontend/src/components/common/CodeSyncInlineLoader.tsx`
+
+### Files Modified
+- `codesync/frontend/src/styles/theme.css`
+- `codesync/frontend/src/components/common/LoadingStates.tsx`
+- `codesync/frontend/src/context/LoadingContext.tsx`
+- `codesync/frontend/src/App.tsx`
+- `codesync/frontend/src/pages/AuthCallbackPage.tsx`
+- `codesync/frontend/src/pages/LoginPage.tsx`
+- `codesync/frontend/src/pages/RegisterPage.tsx`
+- `codesync/frontend/src/pages/InvitationAcceptPage.tsx`
+- `codesync/frontend/src/pages/DashboardPage.tsx`
+- `codesync/frontend/src/components/github/GitHubRepositoriesSection.tsx`
+- `codesync/frontend/src/pages/IdePage.tsx`
+- `codesync/frontend/src/pages/DebugWorkspacePage.tsx`
+- `codesync/frontend/src/pages/ChangesPage.tsx`
+- `codesync/frontend/src/tests/loadingStates.test.tsx`
+- `codesync/docs/IMPLEMENTATION_STATUS.md`
+- `codesync/docs/DEVELOPMENT_LOG.md`
+
+### Verification Runs
+- **Frontend Unit Tests (`npm.cmd test -- --run`)**: `Test Files 2 passed (2)`, `Tests 10 passed (10)` (`loadingStates.test.tsx`: 7 passed; `phase9.unit.test.tsx`: 3 passed).
+- **Frontend Lint & Build (`npm.cmd run lint; npm.cmd run build`)**: `oxlint` `Found 36 warnings and 0 errors` (45 files); `tsc -b && vite build` (`2851 modules transformed`, built in `7.90s`).
+- **Playwright Headless Chrome Verification**: Verified `/auth/callback` renders `[data-testid="codesync-loader"]` with `/logo-mark.png` (`1091x1091`), animated keyframes (`codesync-sync-orbit`, `codesync-logo-breathe`, `codesync-wordmark-enter`), clean dismissal after completion, zero errors across `/login`, `/register`, and `/settings` redirect, plus `npm.cmd run test:e2e` (`1 passed, 1 credential-gated skipped`).
+
 

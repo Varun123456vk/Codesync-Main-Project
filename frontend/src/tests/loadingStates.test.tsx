@@ -4,6 +4,11 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom';
 import { LoadingProvider, useLoading } from '../context/LoadingContext';
 import {
+  CODESYNC_LOADING_MESSAGES,
+  CodeSyncLoader,
+} from '../components/common/CodeSyncLoader';
+import { CodeSyncInlineLoader } from '../components/common/CodeSyncInlineLoader';
+import {
   ButtonLoader,
   EditorLoading,
   EmptyState,
@@ -24,7 +29,13 @@ afterEach(() => {
 });
 
 const NavigationHarness: React.FC = () => {
-  const { isNavigating, startNavigation, finishNavigation } = useLoading();
+  const {
+    isNavigating,
+    startNavigation,
+    finishNavigation,
+    showBrandedLoader,
+    hideBrandedLoader,
+  } = useLoading();
   return (
     <div>
       <span data-testid="nav-state">{isNavigating ? 'navigating' : 'idle'}</span>
@@ -33,6 +44,15 @@ const NavigationHarness: React.FC = () => {
       </button>
       <button type="button" onClick={finishNavigation}>
         Finish Nav
+      </button>
+      <button
+        type="button"
+        onClick={() => showBrandedLoader(CODESYNC_LOADING_MESSAGES.project)}
+      >
+        Show Branded
+      </button>
+      <button type="button" onClick={hideBrandedLoader}>
+        Hide Branded
       </button>
     </div>
   );
@@ -143,7 +163,7 @@ describe('Global Loading States & Reusable Loading Components', () => {
     expect(progress.getAttribute('aria-valuenow')).toBe('45');
     expect(screen.getByText('Restoring workspace...')).toBeTruthy();
     expect(screen.getByText('Opening app.py...')).toBeTruthy();
-    expect(screen.getByText('Fetching GitHub repositories...')).toBeTruthy();
+    expect(screen.getByText('Fetching your repositories...')).toBeTruthy();
     expect(screen.getByText('Loading files...')).toBeTruthy();
     expect(screen.getByText('Creating project...')).toBeTruthy();
 
@@ -186,5 +206,81 @@ describe('Global Loading States & Reusable Loading Components', () => {
     );
 
     expect(screen.getByText('Loading files...')).toBeTruthy();
+  });
+
+  it('renders branded CodeSyncLoader and CodeSyncInlineLoader with official logo, wordmark, and dynamic messages', () => {
+    const { rerender } = render(
+      <div>
+        <CodeSyncLoader
+          fullscreen={true}
+          size="lg"
+          message={CODESYNC_LOADING_MESSAGES.startup}
+        />
+        <CodeSyncInlineLoader
+          size="sm"
+          message={CODESYNC_LOADING_MESSAGES.import}
+        />
+      </div>
+    );
+
+    const loaderRoot = screen.getByTestId('codesync-loader');
+    expect(loaderRoot.className).toContain('min-h-screen');
+    expect(loaderRoot.getAttribute('aria-busy')).toBe('true');
+
+    const logos = screen.getAllByAltText('CodeSync logo') as HTMLImageElement[];
+    expect(logos.length).toBe(2);
+    expect(logos[0].getAttribute('src')).toBe('/logo-mark.png');
+    expect(logos[1].getAttribute('src')).toBe('/logo-mark.png');
+
+    expect(loaderRoot.textContent).toContain('CodeSync');
+    expect(screen.getByText('Initializing CodeSync...')).toBeTruthy();
+    expect(screen.getByText('Importing repository...')).toBeTruthy();
+
+    rerender(
+      <div>
+        <CodeSyncLoader
+          fullscreen={false}
+          dark={true}
+          size={60}
+          message={CODESYNC_LOADING_MESSAGES.debug}
+        />
+        <CodeSyncInlineLoader
+          size="md"
+          message={CODESYNC_LOADING_MESSAGES.collaboration}
+        />
+      </div>
+    );
+
+    expect(screen.getByTestId('codesync-loader').className).toContain('bg-[#111714]');
+    expect(screen.getByText('Initializing debugging session...')).toBeTruthy();
+    expect(screen.getByText('Synchronizing shared documents...')).toBeTruthy();
+  });
+
+  it('shows and auto-clears branded overlay loader from LoadingProvider without getting stuck', () => {
+    vi.useFakeTimers();
+
+    render(
+      <MemoryRouter>
+        <LoadingProvider>
+          <NavigationHarness />
+        </LoadingProvider>
+      </MemoryRouter>
+    );
+
+    expect(screen.queryByTestId('codesync-loader')).toBeNull();
+    fireEvent.click(screen.getByText('Show Branded'));
+    expect(screen.getByTestId('codesync-loader')).toBeTruthy();
+    expect(screen.getByText('Preparing your project...')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Hide Branded'));
+    expect(screen.queryByTestId('codesync-loader')).toBeNull();
+
+    // Failsafe clears overlay even if hideBrandedLoader is never called
+    fireEvent.click(screen.getByText('Show Branded'));
+    expect(screen.getByTestId('codesync-loader')).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(8100);
+    });
+    expect(screen.queryByTestId('codesync-loader')).toBeNull();
   });
 });

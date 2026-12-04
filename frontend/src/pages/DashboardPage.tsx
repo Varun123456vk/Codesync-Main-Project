@@ -61,6 +61,10 @@ import {
   SkeletonAvatar,
   SkeletonCard,
 } from '../components/common/LoadingStates';
+import {
+  CODESYNC_LOADING_MESSAGES,
+  CodeSyncLoader,
+} from '../components/common/CodeSyncLoader';
 import { CreateProjectModal } from '../components/projects/CreateProjectModal';
 
 function renderProjectIcon(iconKey: string) {
@@ -807,7 +811,15 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
           </div>
 
           {/* Project Cards */}
-          {loading ? (
+          {loading && projects.length === 0 ? (
+            <div className="rounded-[16px] bg-white border border-[#E6DED1] overflow-hidden shadow-(--shadow-card)">
+              <CodeSyncLoader
+                fullscreen={false}
+                message={CODESYNC_LOADING_MESSAGES.dashboard}
+                subtitle="Syncing your projects, team permissions, and GitHub workspace."
+              />
+            </div>
+          ) : loading ? (
             <div
               role="status"
               aria-label="Loading projects"
@@ -1295,6 +1307,15 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
         danger
         busy={deleteBusy}
       />
+
+      {importingRepoId && (
+        <CodeSyncLoader
+          overlay
+          fullscreen
+          message={CODESYNC_LOADING_MESSAGES.import}
+          subtitle="Importing repository files into your CodeSync workspace."
+        />
+      )}
     </WorkspaceShell>
   );
 };

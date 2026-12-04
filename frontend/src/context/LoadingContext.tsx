@@ -1,11 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
+import { CodeSyncLoader } from '../components/common/CodeSyncLoader';
 import { PageProgressBar } from '../components/common/LoadingStates';
 
 interface LoadingContextValue {
   isNavigating: boolean;
+  overlayMessage: string | null;
   startNavigation: () => void;
   finishNavigation: () => void;
+  showBrandedLoader: (message?: string) => void;
+  hideBrandedLoader: () => void;
 }
 
 const LoadingContext = createContext<LoadingContextValue | null>(null);
@@ -18,11 +22,13 @@ export const LoadingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [barActive, setBarActive] = useState(false);
   const [progress, setProgress] = useState(0);
   const [isNavigating, setIsNavigating] = useState(false);
+  const [overlayMessage, setOverlayMessage] = useState<string | null>(null);
 
   const delayTimerRef = useRef<number | null>(null);
   const trickleTimerRef = useRef<number | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const failsafeTimerRef = useRef<number | null>(null);
+  const overlayTimerRef = useRef<number | null>(null);
   const navActiveRef = useRef(false);
   const barActiveRef = useRef(false);
 
@@ -45,9 +51,32 @@ export const LoadingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, []);
 
+  const hideBrandedLoader = useCallback(() => {
+    if (overlayTimerRef.current !== null) {
+      window.clearTimeout(overlayTimerRef.current);
+      overlayTimerRef.current = null;
+    }
+    setOverlayMessage(null);
+  }, []);
+
+  const showBrandedLoader = useCallback(
+    (message = 'Preparing your workspace...') => {
+      if (overlayTimerRef.current !== null) {
+        window.clearTimeout(overlayTimerRef.current);
+      }
+      setOverlayMessage(message);
+      overlayTimerRef.current = window.setTimeout(() => {
+        setOverlayMessage(null);
+        overlayTimerRef.current = null;
+      }, FAILSAFE_TIMEOUT_MS);
+    },
+    []
+  );
+
   const finishNavigation = useCallback(() => {
     navActiveRef.current = false;
     setIsNavigating(false);
+    hideBrandedLoader();
     clearTimers();
 
     if (!barActiveRef.current) {
@@ -63,7 +92,7 @@ export const LoadingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setProgress(0);
       hideTimerRef.current = null;
     }, 220);
-  }, [clearTimers]);
+  }, [clearTimers, hideBrandedLoader]);
 
   const startNavigation = useCallback(() => {
     clearTimers();
@@ -102,12 +131,27 @@ export const LoadingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   useEffect(() => {
     return () => {
       clearTimers();
+      if (overlayTimerRef.current !== null) {
+        window.clearTimeout(overlayTimerRef.current);
+      }
     };
   }, [clearTimers]);
 
   return (
-    <LoadingContext.Provider value={{ isNavigating, startNavigation, finishNavigation }}>
+    <LoadingContext.Provider
+      value={{
+        isNavigating,
+        overlayMessage,
+        startNavigation,
+        finishNavigation,
+        showBrandedLoader,
+        hideBrandedLoader,
+      }}
+    >
       <PageProgressBar active={barActive} progress={progress} />
+      {overlayMessage && (
+        <CodeSyncLoader overlay fullscreen message={overlayMessage} />
+      )}
       {children}
     </LoadingContext.Provider>
   );
@@ -118,8 +162,11 @@ export function useLoading(): LoadingContextValue {
   if (!ctx) {
     return {
       isNavigating: false,
+      overlayMessage: null,
       startNavigation: () => {},
       finishNavigation: () => {},
+      showBrandedLoader: () => {},
+      hideBrandedLoader: () => {},
     };
   }
   return ctx;

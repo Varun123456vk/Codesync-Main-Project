@@ -1,10 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { CheckCircle2, AlertTriangle } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 import { authService } from '../services/authService';
 import { githubApi } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
+import {
+  CODESYNC_LOADING_MESSAGES,
+  CodeSyncLoader,
+} from '../components/common/CodeSyncLoader';
 import {
   buildAuthRouteWithRedirect,
   consumePostAuthRedirect,
@@ -15,14 +19,14 @@ export const AuthCallbackPage: React.FC = () => {
   const { refreshUser } = useAuth();
   const [error, setError] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string>(
-    'Restoring your verified Supabase session and syncing your CodeSync workspace.'
+    CODESYNC_LOADING_MESSAGES.auth
   );
 
   useEffect(() => {
     const completeSession = async (session: Awaited<ReturnType<typeof authService.getCurrentSession>>) => {
       await refreshUser();
       if (session?.provider_token) {
-        setStatusNote('Verifying your GitHub account and fetching repositories...');
+        setStatusNote(CODESYNC_LOADING_MESSAGES.github);
         try {
           await githubApi.sync(session.provider_token);
         } catch {
@@ -63,6 +67,16 @@ export const AuthCallbackPage: React.FC = () => {
     finalizeAuth();
   }, []);
 
+  if (!error) {
+    return (
+      <CodeSyncLoader
+        fullscreen
+        message={statusNote}
+        subtitle="Completing your verified Supabase authentication."
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen flex items-center justify-center bg-[#FAF6F0] px-4 text-[#242821]">
       <div className="w-full max-w-[420px] bg-white rounded-[18px] border border-[#E6DED1] p-8 text-center shadow-(--shadow-card) space-y-4">
@@ -70,33 +84,19 @@ export const AuthCallbackPage: React.FC = () => {
           <CodeSyncLogo size={38} />
         </div>
 
-        {error ? (
-          <>
-            <div className="mx-auto w-11 h-11 rounded-full bg-[#FCF4E1] text-[#B58C49] flex items-center justify-center">
-              <AlertTriangle size={20} />
-            </div>
-            <h1 className="font-serif-editorial text-[24px] font-semibold">
-              Authentication Redirect
-            </h1>
-            <p className="text-[13px] text-[#6F7169]">{error}</p>
-            <Link
-              to={buildAuthRouteWithRedirect('/login', window.location.search)}
-              className="inline-flex items-center justify-center px-5 py-2.5 rounded-[10px] bg-[#4A7C59] text-white text-[13px] font-medium hover:bg-[#3D684A]"
-            >
-              Return to Sign In
-            </Link>
-          </>
-        ) : (
-          <>
-            <div className="mx-auto w-11 h-11 rounded-full bg-[#E5F3E9] text-[#4A7C59] flex items-center justify-center">
-              <CheckCircle2 size={20} />
-            </div>
-            <h1 className="font-serif-editorial text-[24px] font-semibold">
-              Completing Sign In...
-            </h1>
-            <p className="text-[13px] text-[#6F7169]">{statusNote}</p>
-          </>
-        )}
+        <div className="mx-auto w-11 h-11 rounded-full bg-[#FCF4E1] text-[#B58C49] flex items-center justify-center">
+          <AlertTriangle size={20} />
+        </div>
+        <h1 className="font-serif-editorial text-[24px] font-semibold">
+          Authentication Redirect
+        </h1>
+        <p className="text-[13px] text-[#6F7169]">{error}</p>
+        <Link
+          to={buildAuthRouteWithRedirect('/login', window.location.search)}
+          className="inline-flex items-center justify-center px-5 py-2.5 rounded-[10px] bg-[#4A7C59] text-white text-[13px] font-medium hover:bg-[#3D684A]"
+        >
+          Return to Sign In
+        </Link>
       </div>
     </div>
   );
