@@ -4,6 +4,7 @@ CodeSync Backend Main Application
 import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -23,6 +24,7 @@ from app.api.routes.runs import router as runs_router, ws_router as runs_ws_rout
 from app.api.routes.github import router as github_router
 from app.api.routes.notifications import router as notifications_router
 from app.api.routes.ws import router as ws_router
+from app.integrations.email import email_integrations_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("codesync")
@@ -52,7 +54,7 @@ app = FastAPI(
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.FRONTEND_ORIGIN, "http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=list(dict.fromkeys([settings.effective_frontend_url, settings.FRONTEND_ORIGIN, "http://localhost:5173", "http://127.0.0.1:5173"])),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-GitHub-Token"],
@@ -79,13 +81,17 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     loc = ".".join(str(p) for p in first.get("loc", []))
     msg = first.get("msg", "Invalid request input.")
     detail = f"{loc}: {msg}" if loc else msg
+    safe_errors = jsonable_encoder(
+        exc.errors(),
+        custom_encoder={Exception: lambda e: str(e)},
+    )
     return JSONResponse(
         status_code=422,
         content={
             "detail": detail,
             "error_code": "validation_error",
             "status_code": 422,
-            "errors": exc.errors(),
+            "errors": safe_errors,
         },
     )
 
@@ -110,6 +116,7 @@ app.include_router(debug_router, prefix="/api")
 app.include_router(runs_router, prefix="/api")
 app.include_router(github_router, prefix="/api")
 app.include_router(notifications_router, prefix="/api")
+app.include_router(email_integrations_router, prefix="/api")
 app.include_router(runs_ws_router)
 app.include_router(ws_router)
 

@@ -181,6 +181,12 @@ export const TeamWorkspacePage: React.FC = () => {
 
   const pendingInvitations = invitations.filter((i) => i.status === 'pending');
   const acceptedInvitations = invitations.filter((i) => i.status === 'accepted');
+  const rejectedInvitations = invitations.filter(
+    (i) => i.status === 'rejected' || i.status === 'declined'
+  );
+  const inactiveInvitations = invitations.filter(
+    (i) => i.status === 'expired' || i.status === 'revoked' || i.status === 'cancelled'
+  );
   const onlineNowCount = members.filter((m) => m.status === 'Online').length;
 
   const manageableProjects = useMemo(
@@ -192,6 +198,17 @@ export const TeamWorkspacePage: React.FC = () => {
           p.owner_id === user?.id
       ),
     [projects, user?.id]
+  );
+
+  const canInviteCollaborator = useMemo(
+    () =>
+      manageableProjects.length > 0 ||
+      projects.length === 0 ||
+      members.some(
+        (m) =>
+          m.user_id === user?.id && (m.role === 'owner' || m.role === 'admin')
+      ),
+    [manageableProjects.length, projects.length, members, user?.id]
   );
 
   const ownedProjectsById = useMemo(() => {
@@ -221,11 +238,12 @@ export const TeamWorkspacePage: React.FC = () => {
   const handleDeclineIncoming = async (inv: Invitation) => {
     setIncomingBusyId(inv.id);
     try {
-      await teamApi.declineInvitation(inv.id);
+      await teamApi.rejectInvitation(inv.id);
       setIncomingInvites((prev) => prev.filter((item) => item.id !== inv.id));
-      setFeedback(`Declined invitation to ${inv.project_name || 'project'}.`);
+      setFeedback(`Rejected invitation to ${inv.project_name || 'project'}.`);
+      await loadAll();
     } catch (err: any) {
-      setErrorMsg(err?.response?.data?.detail || 'Failed to decline invitation.');
+      setErrorMsg(err?.response?.data?.detail || 'Failed to reject invitation.');
     } finally {
       setIncomingBusyId(null);
     }
@@ -482,7 +500,7 @@ export const TeamWorkspacePage: React.FC = () => {
 
         <PrimaryButton
           type="button"
-          disabled={manageableProjects.length === 0}
+          disabled={!canInviteCollaborator}
           onClick={() => setInviteOpen(true)}
         >
           <UserPlus size={15} />
@@ -537,23 +555,32 @@ export const TeamWorkspacePage: React.FC = () => {
                 key={inv.id}
                 className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-white border border-[#E6DED1] px-3.5 py-2.5"
               >
-                <div className="text-[12.5px]">
-                  <span className="font-semibold text-[#242821]">
-                    {inv.project_name || 'CodeSync Project'}
-                  </span>{' '}
-                  <span className="text-[#6F7169]">
-                    • Assigned role: <strong className="capitalize">{inv.assigned_role || inv.role}</strong>
-                    {inv.owner_name ? ` • Owner: ${inv.owner_name}` : ''}
-                  </span>
+                <div className="text-[12.5px] space-y-0.5">
+                  <div>
+                    <span className="font-semibold text-[#242821]">
+                      {inv.project_name || 'CodeSync Project'}
+                    </span>{' '}
+                    <span className="text-[#6F7169]">
+                      • Assigned role: <strong className="capitalize">{inv.assigned_role || inv.role}</strong>
+                      {inv.owner_name ? ` • Owner: ${inv.owner_name}` : ''}
+                      {inv.owner_email ? ` (${inv.owner_email})` : ''}
+                    </span>
+                  </div>
+                  {(inv.project_description || inv.created_at) && (
+                    <div className="text-[11px] text-[#6F7169]">
+                      {inv.project_description ? `${inv.project_description} • ` : ''}
+                      Invited {formatShortDate(inv.created_at)}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     disabled={incomingBusyId === inv.id}
                     onClick={() => handleDeclineIncoming(inv)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#FAF6F0] text-[12px] font-medium text-[#6F7169] cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border border-[#E6B8B5] bg-white hover:bg-[#FDECEB] text-[12px] font-medium text-[#9E3530] cursor-pointer"
                   >
-                    <X size={13} /> Decline
+                    <X size={13} /> Reject Invitation
                   </button>
                   <button
                     type="button"
@@ -561,7 +588,7 @@ export const TeamWorkspacePage: React.FC = () => {
                     onClick={() => handleAcceptIncoming(inv)}
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[8px] bg-[#4A7C59] hover:bg-[#3E6A4B] text-[12px] font-medium text-white cursor-pointer"
                   >
-                    <Check size={13} /> Accept
+                    <Check size={13} /> Accept Invitation
                   </button>
                 </div>
               </div>
@@ -843,7 +870,7 @@ export const TeamWorkspacePage: React.FC = () => {
                     {pendingInvitations.length} Pending
                   </StatusBadge>
                 </div>
-                {manageableProjects.length > 0 && (
+                {canInviteCollaborator && (
                   <button
                     type="button"
                     onClick={() => setInviteOpen(true)}
@@ -892,7 +919,7 @@ export const TeamWorkspacePage: React.FC = () => {
                                 <span className="capitalize">{inv.assigned_role || inv.role}</span>
                               </StatusBadge>
                             </td>
-                            <td className="py-3 px-3">
+                            <td className="py-3 px-3" title={inv.email_delivery_error || undefined}>
                               <StatusBadge
                                 tone={
                                   dStatus === 'sent' || dStatus === 'delivered'
@@ -930,7 +957,7 @@ export const TeamWorkspacePage: React.FC = () => {
                                 onClick={() => handleRequestRevoke(inv)}
                                 className="text-[12px] font-medium text-[#C84C45] hover:underline cursor-pointer"
                               >
-                                Revoke
+                                Cancel
                               </button>
                             </td>
                           </tr>
@@ -992,6 +1019,71 @@ export const TeamWorkspacePage: React.FC = () => {
                 </div>
               )}
             </div>
+
+            {(rejectedInvitations.length > 0 || inactiveInvitations.length > 0) && (
+              <div className="pt-4 border-t border-[#EDE6DA]">
+                <div className="flex items-center gap-2.5 mb-3">
+                  <h3 className="font-serif-editorial text-[17px] font-semibold text-[#242821]">
+                    Rejected &amp; Closed Invitations
+                  </h3>
+                  {rejectedInvitations.length > 0 && (
+                    <StatusBadge tone="amber">
+                      {rejectedInvitations.length} Rejected
+                    </StatusBadge>
+                  )}
+                  {inactiveInvitations.length > 0 && (
+                    <StatusBadge tone="neutral">
+                      {inactiveInvitations.length} Expired / Revoked
+                    </StatusBadge>
+                  )}
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#EDE6DA] text-[10.5px] font-mono-code uppercase tracking-wider text-[#6F7169]">
+                        <th className="py-2 pr-3">Email Address</th>
+                        <th className="py-2 px-3">Project</th>
+                        <th className="py-2 px-3">Role</th>
+                        <th className="py-2 px-3">Updated</th>
+                        <th className="py-2 pl-3 text-right">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F0ECE4] text-[12.5px]">
+                      {[...rejectedInvitations, ...inactiveInvitations].map((inv) => {
+                        const isRejected =
+                          inv.status === 'rejected' || inv.status === 'declined';
+                        const statusLabel = isRejected
+                          ? 'Rejected'
+                          : inv.status === 'expired'
+                          ? 'Expired'
+                          : 'Revoked';
+                        return (
+                          <tr key={inv.id}>
+                            <td className="py-2.5 pr-3 font-medium text-[#242821]">
+                              {inv.invited_email || inv.email}
+                            </td>
+                            <td className="py-2.5 px-3 text-[#4E5149]">
+                              {inv.project_name || 'Project'}
+                            </td>
+                            <td className="py-2.5 px-3 capitalize text-[#4E5149]">
+                              {inv.assigned_role || inv.role}
+                            </td>
+                            <td className="py-2.5 px-3 text-[#6F7169]">
+                              {formatShortDate(inv.responded_at || inv.created_at)}
+                            </td>
+                            <td className="py-2.5 pl-3 text-right">
+                              <StatusBadge tone={isRejected ? 'amber' : 'neutral'}>
+                                {statusLabel}
+                              </StatusBadge>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </section>
 
           {/* Roles & Permissions Matrix */}

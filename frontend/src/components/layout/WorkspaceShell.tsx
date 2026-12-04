@@ -8,6 +8,7 @@ import {
   FolderOpen,
   LayoutGrid,
   LogOut,
+  Mail,
   Menu,
   MoreVertical,
   RefreshCw,
@@ -25,8 +26,9 @@ import {
   notificationsApi,
   teamApi,
 } from '../../services/api';
-import type { WorkspaceNotification } from '../../types';
+import type { Invitation, WorkspaceNotification } from '../../types';
 import { CodeSyncLogo } from '../common/CodeSyncLogo';
+import { InvitationNotificationModal } from '../common/InvitationNotificationModal';
 import { ErrorState, InlineLoader } from '../common/LoadingStates';
 import { Avatar, SearchInput, StatusBadge } from '../common/TerraUI';
 
@@ -69,6 +71,8 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [notifLoading, setNotifLoading] = useState(false);
   const [notifError, setNotifError] = useState<string | null>(null);
   const [notifActionId, setNotifActionId] = useState<string | null>(null);
+  const [incomingInvites, setIncomingInvites] = useState<Invitation[]>([]);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
 
   const displayName = user?.name || user?.username || 'Developer';
   const displayEmail = user?.email || '';
@@ -98,10 +102,36 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   }, [isAuthenticated]);
 
+  const fetchPendingInvitations = useCallback(
+    async (autoPrompt = false) => {
+      if (!isAuthenticated || !user?.id) return;
+      try {
+        const list = await teamApi.myInvitations();
+        const pending = list.filter((inv) => inv.status === 'pending');
+        setIncomingInvites(pending);
+        if (autoPrompt && pending.length > 0) {
+          const signature = pending
+            .map((p) => p.id)
+            .sort()
+            .join(',');
+          const dismissKey = `codesync_invite_modal_dismissed_${user.id}`;
+          const dismissedSig = sessionStorage.getItem(dismissKey);
+          if (dismissedSig !== signature) {
+            setInviteModalOpen(true);
+          }
+        }
+      } catch {
+        // ignore transient invitation fetch failure
+      }
+    },
+    [isAuthenticated, user?.id]
+  );
+
   useEffect(() => {
     if (!isAuthenticated) return;
     void fetchNotifications();
-  }, [isAuthenticated, user?.id, fetchNotifications]);
+    void fetchPendingInvitations(true);
+  }, [isAuthenticated, user?.id, fetchNotifications, fetchPendingInvitations]);
 
   // Real-time authenticated WebSocket notifications & presence heartbeat
   useEffect(() => {
@@ -131,6 +161,10 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           if (msg.type === 'notification' && msg.notification) {
             const incoming = msg.notification as WorkspaceNotification;
             setNotifs((prev) => [incoming, ...prev.filter((n) => n.id !== incoming.id)]);
+            if (incoming.event_type === 'project_invitation_received' && user?.id) {
+              sessionStorage.removeItem(`codesync_invite_modal_dismissed_${user.id}`);
+              void fetchPendingInvitations(true);
+            }
             onNotificationEvent?.();
           }
         } catch {
@@ -190,6 +224,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           x.id === n.id ? { ...x, is_read: true, invitation_status: 'accepted' } : x
         )
       );
+      setIncomingInvites((prev) => prev.filter((x) => x.id !== n.invitation_id));
       setNotifOpen(false);
       onNotificationEvent?.();
       if (n.project_id) {
@@ -207,19 +242,65 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     setNotifActionId(n.id);
     setNotifError(null);
     try {
-      await teamApi.declineInvitation(n.invitation_id);
+      await teamApi.rejectInvitation(n.invitation_id);
       await notificationsApi.markRead(n.id).catch(() => null);
       setNotifs((prev) =>
         prev.map((x) =>
-          x.id === n.id ? { ...x, is_read: true, invitation_status: 'declined' } : x
+          x.id === n.id ? { ...x, is_read: true, invitation_status: 'rejected' } : x
         )
       );
+      setIncomingInvites((prev) => prev.filter((x) => x.id !== n.invitation_id));
       onNotificationEvent?.();
     } catch (err: any) {
-      setNotifError(err?.response?.data?.detail || 'Could not decline invitation.');
+      setNotifError(err?.response?.data?.detail || 'Could not reject invitation.');
     } finally {
       setNotifActionId(null);
     }
+  };
+
+  const handleDismissInviteModal = () => {
+    if (user?.id && incomingInvites.length > 0) {
+      const signature = incomingInvites
+        .map((p) => p.id)
+        .sort()
+        .join(',');
+      sessionStorage.setItem(`codesync_invite_modal_dismissed_${user.id}`, signature);
+    }
+    setInviteModalOpen(false);
+  };
+
+  const handleModalAcceptInvite = async (inv: Invitation) => {
+    await teamApi.acceptInvitation(inv.id);
+    setIncomingInvites((prev) => prev.filter((x) => x.id !== inv.id));
+    setNotifs((prev) =>
+      prev.map((n) =>
+        n.invitation_id === inv.id
+          ? { ...n, is_read: true, invitation_status: 'accepted' }
+          : n
+      )
+    );
+    setInviteModalOpen(false);
+    onNotificationEvent?.();
+    if (inv.project_id) {
+      navigate(`/projects/${inv.project_id}/ide`);
+    }
+  };
+
+  const handleModalRejectInvite = async (inv: Invitation) => {
+    await teamApi.rejectInvitation(inv.id);
+    const remaining = incomingInvites.filter((x) => x.id !== inv.id);
+    setIncomingInvites(remaining);
+    setNotifs((prev) =>
+      prev.map((n) =>
+        n.invitation_id === inv.id
+          ? { ...n, is_read: true, invitation_status: 'rejected' }
+          : n
+      )
+    );
+    if (remaining.length === 0) {
+      setInviteModalOpen(false);
+    }
+    onNotificationEvent?.();
   };
 
   const handleOpenNotifTarget = async (n: WorkspaceNotification) => {
@@ -408,6 +489,16 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           </div>
 
           <div className="flex items-center gap-3">
+            {incomingInvites.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setInviteModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#E8F3EB] border border-[#B9DEC5] text-[#2F5B3D] text-[12px] font-semibold hover:bg-[#DCEEE2] transition-colors cursor-pointer"
+              >
+                <Mail size={13} />
+                <span>Invitations ({incomingInvites.length})</span>
+              </button>
+            )}
             <div className="relative">
               <button
                 type="button"
@@ -526,9 +617,9 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                                     type="button"
                                     disabled={notifActionId === n.id}
                                     onClick={() => void handleNotifDeclineInvite(n)}
-                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] bg-white border border-[#E6DED1] text-[#6F7169] text-[11px] font-medium hover:bg-[#FAF6F0] cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] bg-white border border-[#E6DED1] text-[#9E3530] text-[11px] font-medium hover:bg-[#FDECEB] cursor-pointer"
                                   >
-                                    Decline
+                                    Reject
                                   </button>
                                 </div>
                               ) : (
@@ -582,6 +673,14 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           {children}
         </main>
       </div>
+
+      <InvitationNotificationModal
+        open={inviteModalOpen}
+        invitations={incomingInvites}
+        onClose={handleDismissInviteModal}
+        onAccept={handleModalAcceptInvite}
+        onReject={handleModalRejectInvite}
+      />
     </div>
   );
 };

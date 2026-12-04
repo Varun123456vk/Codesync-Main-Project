@@ -94,6 +94,7 @@ class InvitationCreate(BaseModel):
     email: EmailStr
     role: MemberRole = MemberRole.EDITOR
     project_id: Optional[UUID] = None
+    assigned_project_ids: List[UUID] = Field(default_factory=list)
 
 
 class InvitationAcceptRequest(BaseModel):
@@ -102,13 +103,20 @@ class InvitationAcceptRequest(BaseModel):
 
 class InvitationPreviewResponse(BaseModel):
     id: UUID
+    workspace_id: Optional[UUID] = None
     project_id: Optional[UUID]
+    assigned_project_ids: List[UUID] = Field(default_factory=list)
     project_name: str
+    project_description: Optional[str] = None
     owner_name: str
+    owner_email: Optional[str] = None
     invited_email: EmailStr
+    invited_supabase_user_id: Optional[UUID] = None
     assigned_role: MemberRole
     status: str
+    created_at: Optional[datetime] = None
     expires_at: Optional[datetime] = None
+    responded_at: Optional[datetime] = None
     email_matches: bool = False
     can_accept: bool = False
     reason: Optional[str] = None
@@ -116,17 +124,24 @@ class InvitationPreviewResponse(BaseModel):
 
 class InvitationResponse(BaseModel):
     id: UUID
+    workspace_id: Optional[UUID] = None
     project_id: Optional[UUID]
+    assigned_project_ids: List[UUID] = Field(default_factory=list)
     project_name: Optional[str] = None
+    project_description: Optional[str] = None
     owner_name: Optional[str] = None
+    owner_email: Optional[str] = None
     email: EmailStr
     invited_email: EmailStr
+    invited_supabase_user_id: Optional[UUID] = None
     role: MemberRole
     assigned_role: MemberRole
     status: str
     invited_by: UUID
+    inviter_id: UUID
     invited_by_name: Optional[str] = None
     accepted_at: Optional[datetime] = None
+    responded_at: Optional[datetime] = None
     created_at: datetime
     expires_at: Optional[datetime]
     invite_url: Optional[str] = None

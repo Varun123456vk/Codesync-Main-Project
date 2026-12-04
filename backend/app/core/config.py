@@ -18,13 +18,26 @@ class Settings(BaseSettings):
     SUPABASE_JWKS_URL: str = ""
     SUPABASE_AUDIENCE: str = "authenticated"
     SUPABASE_JWT_SECRET: str = ""
+    SUPABASE_SERVICE_ROLE_KEY: str = ""
 
     # Server
     BACKEND_HOST: str = "127.0.0.1"
     BACKEND_PORT: int = 8000
 
-    # Frontend
+    # Frontend & Backend Public URLs
     FRONTEND_ORIGIN: str = "http://localhost:5173"
+    FRONTEND_URL: str = ""
+    BACKEND_URL: str = ""
+
+    # Personal Email Integrations (Google Gmail OAuth 2.0 & Microsoft Outlook Graph OAuth 2.0)
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI: str = ""
+    MICROSOFT_CLIENT_ID: str = ""
+    MICROSOFT_CLIENT_SECRET: str = ""
+    MICROSOFT_TENANT_ID: str = "common"
+    MICROSOFT_REDIRECT_URI: str = ""
+    EMAIL_TOKEN_ENCRYPTION_KEY: str = ""
 
     # Execution
     EXECUTION_TIMEOUT_SECONDS: int = 10
@@ -47,6 +60,24 @@ class Settings(BaseSettings):
     SMTP_PASSWORD: str = ""
     SMTP_FROM_EMAIL: str = "noreply@codesync.io"
     ONLINE_PRESENCE_TTL_SECONDS: int = 90
+
+    @property
+    def effective_frontend_url(self) -> str:
+        return (self.FRONTEND_URL or self.FRONTEND_ORIGIN or "http://localhost:5173").rstrip("/")
+
+    @property
+    def effective_backend_url(self) -> str:
+        if self.BACKEND_URL:
+            return self.BACKEND_URL.rstrip("/")
+        return f"http://{self.BACKEND_HOST}:{self.BACKEND_PORT}"
+
+    @property
+    def effective_google_redirect_uri(self) -> str:
+        return self.GOOGLE_REDIRECT_URI or f"{self.effective_backend_url}/api/integrations/email/gmail/callback"
+
+    @property
+    def effective_microsoft_redirect_uri(self) -> str:
+        return self.MICROSOFT_REDIRECT_URI or f"{self.effective_backend_url}/api/integrations/email/outlook/callback"
 
     @property
     def effective_issuer(self) -> str:

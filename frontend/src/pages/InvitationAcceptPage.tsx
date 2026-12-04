@@ -76,10 +76,10 @@ export const InvitationAcceptPage: React.FC = () => {
     setBusy(true);
     setError(null);
     try {
-      await teamApi.declineInvitation(preview.id);
+      await teamApi.rejectInvitation(preview.id);
       navigate('/dashboard', { replace: true });
     } catch (err: any) {
-      setError(err?.response?.data?.detail || 'Unable to decline invitation.');
+      setError(err?.response?.data?.detail || 'Unable to reject invitation.');
       setBusy(false);
     }
   };
@@ -126,22 +126,49 @@ export const InvitationAcceptPage: React.FC = () => {
             </div>
 
             <div className="rounded-[14px] bg-[#FAF6F0] border border-[#E6DED1] p-4 space-y-2.5 text-[13px]">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[#6F7169]">Project Name</span>
-                <span className="font-semibold text-[#242821]">{preview.project_name}</span>
+                <span className="font-semibold text-[#242821] text-right">{preview.project_name}</span>
               </div>
-              <div className="flex items-center justify-between">
+              {preview.project_description && (
+                <div className="pt-1 border-t border-[#EAE2D6]">
+                  <div className="text-[11.5px] text-[#6F7169] mb-0.5">Project Description</div>
+                  <p className="text-[12.5px] text-[#3F423B] leading-relaxed">
+                    {preview.project_description}
+                  </p>
+                </div>
+              )}
+              <div className="flex items-start justify-between gap-2">
                 <span className="text-[#6F7169]">Project Owner</span>
-                <span className="font-medium text-[#242821]">{preview.owner_name}</span>
+                <div className="text-right">
+                  <div className="font-medium text-[#242821]">{preview.owner_name}</div>
+                  {preview.owner_email && (
+                    <div className="font-mono-code text-[11.5px] text-[#6F7169]">
+                      {preview.owner_email}
+                    </div>
+                  )}
+                </div>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#6F7169]">Assigned Role</span>
+                <span className="text-[#6F7169]">Your Role</span>
                 <StatusBadge tone="green">
                   <span className="capitalize inline-flex items-center gap-1">
                     <ShieldCheck size={12} /> {preview.assigned_role}
                   </span>
                 </StatusBadge>
               </div>
+              {preview.created_at && (
+                <div className="flex items-center justify-between">
+                  <span className="text-[#6F7169]">Invitation Date</span>
+                  <span className="text-[12.5px] text-[#4E5149]">
+                    {new Date(preview.created_at).toLocaleDateString(undefined, {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                    })}
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between">
                 <span className="text-[#6F7169]">Invited Email</span>
                 <span className="font-mono-code text-[12px] text-[#4E5149]">
@@ -159,8 +186,9 @@ export const InvitationAcceptPage: React.FC = () => {
                 type="button"
                 disabled={busy || !preview.can_accept}
                 onClick={handleDecline}
+                className="!border-[#E6B8B5] !text-[#9E3530] hover:!bg-[#FDECEB]"
               >
-                Decline Invitation
+                Reject Invitation
               </SecondaryButton>
               <PrimaryButton
                 type="button"

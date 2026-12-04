@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, Link2, Mail, ShieldCheck } from 'lucide-react';
-import { projectsApi } from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
+import { projectsApi, teamApi } from '../../services/api';
 import type { Invitation, MemberRole, Project } from '../../types';
 import { Modal, PrimaryButton, SecondaryButton } from './TerraUI';
 
@@ -13,26 +14,23 @@ interface InviteCollaboratorModalProps {
 }
 
 const ROLE_OPTIONS: Array<{
-  role: Exclude<MemberRole, 'owner'>;
+  role: Extract<MemberRole, 'editor' | 'viewer'>;
   label: string;
   summary: string;
 }> = [
   {
-    role: 'admin',
-    label: 'Admin',
-    summary: 'Manage project members, invite collaborators, manage project settings, access files.',
-  },
-  {
     role: 'editor',
     label: 'Editor',
-    summary: 'View & edit source code, collaborate in real time, run code, and debug.',
+    summary: 'Edit permitted project files, collaborate in real time, run code, and debug.',
   },
   {
     role: 'viewer',
     label: 'Viewer',
-    summary: 'Read-only access to view files, observe collaborators, and view debug status.',
+    summary: 'Read-only access to inspect permitted projects and observe sessions.',
   },
 ];
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = ({
   open,
@@ -41,13 +39,18 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
   projects = [],
   onSent,
 }) => {
+  const { user } = useAuth();
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState<Exclude<MemberRole, 'owner'>>('editor');
+  const [role, setRole] = useState<Extract<MemberRole, 'editor' | 'viewer'>>('editor');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createdInv, setCreatedInv] = useState<Invitation | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const manageableProjects = projects.filter(
+    (p) => !p.user_role || p.user_role === 'owner' || p.user_role === 'admin'
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -58,24 +61,41 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
     setCopied(false);
     if (project?.id) {
       setSelectedProjectId(project.id);
-    } else if (projects.length > 0) {
-      const ownFirst = projects.find(
-        (p) => p.user_role === 'owner' || p.user_role === 'admin'
-      );
-      setSelectedProjectId((ownFirst || projects[0]).id);
+    } else if (manageableProjects.length > 0) {
+      setSelectedProjectId(manageableProjects[0].id);
+    } else {
+      setSelectedProjectId('');
     }
-  }, [open, project?.id, projects]);
+  }, [open, project?.id]);
 
   const activeProject =
-    project || projects.find((p) => p.id === selectedProjectId) || null;
+    project ||
+    (selectedProjectId
+      ? manageableProjects.find((p) => p.id === selectedProjectId) || null
+      : null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeProject || !email.trim()) return;
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      setError('Email address is required.');
+      return;
+    }
+    if (!EMAIL_RE.test(cleanEmail)) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+    if (user?.email && cleanEmail === user.email.toLowerCase()) {
+      setError('You cannot invite yourself to your own workspace.');
+      return;
+    }
+
     setError(null);
     setSending(true);
     try {
-      const inv = await projectsApi.invite(activeProject.id, email.trim(), role);
+      const inv = activeProject
+        ? await projectsApi.invite(activeProject.id, cleanEmail, role)
+        : await teamApi.createInvitation(cleanEmail, role, null);
       setCreatedInv(inv);
       onSent?.(inv);
     } catch (err: any) {
@@ -89,11 +109,13 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
   };
 
   const handleRetryEmail = async () => {
-    if (!createdInv?.id || !activeProject?.id) return;
+    if (!createdInv?.id) return;
     setSending(true);
     setError(null);
     try {
-      const updated = await projectsApi.resendInvitation(activeProject.id, createdInv.id);
+      const updated = createdInv.project_id
+        ? await projectsApi.resendInvitation(createdInv.project_id, createdInv.id)
+        : await teamApi.resendInvitation(createdInv.id);
       setCreatedInv(updated);
       onSent?.(updated);
     } catch (err: any) {
@@ -110,21 +132,25 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
     setTimeout(() => setCopied(false), 2200);
   };
 
-  const deliveryStatus = createdInv?.email_delivery_status || (createdInv?.email_dispatched ? 'sent' : 'not_configured');
+  const deliveryStatus =
+    createdInv?.email_delivery_status ||
+    (createdInv?.email_dispatched ? 'sent' : 'not_configured');
 
   return (
     <Modal
       open={open}
       onClose={onClose}
       title="Invite Collaborator"
-      subtitle="Invite a collaborator to accept explicit project access with their own CodeSync account."
+      subtitle="Invite a developer via Supabase Auth to collaborate in your CodeSync workspace."
       maxWidthClass="max-w-[500px]"
     >
       {createdInv ? (
         <div className="p-6 space-y-4">
           <div
             className={`p-4 rounded-[12px] border space-y-1.5 ${
-              deliveryStatus === 'sent' || deliveryStatus === 'delivered'
+              deliveryStatus === 'sent' ||
+              deliveryStatus === 'delivered' ||
+              deliveryStatus === 'existing_user'
                 ? 'bg-[#E8F3EB] border-[#CBEAD2] text-[#24422E]'
                 : deliveryStatus === 'failed'
                 ? 'bg-[#FDECEB] border-[#F4C7C3] text-[#8E2E29]'
@@ -135,23 +161,34 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
               <Mail size={16} />
               <span>
                 {deliveryStatus === 'sent' || deliveryStatus === 'delivered'
-                  ? `Email Submitted (${(createdInv.email_provider || 'Email').toUpperCase()})`
+                  ? 'Supabase Invitation Email Sent'
+                  : deliveryStatus === 'existing_user'
+                  ? 'Pending Invitation Created (Registered User)'
                   : deliveryStatus === 'failed'
-                  ? 'Invitation Saved — Email Delivery Failed'
-                  : 'Invitation Created — Email Provider Not Configured'}
+                  ? 'Invitation Saved — Supabase Email Failed'
+                  : 'Invitation Created — Configure SUPABASE_SERVICE_ROLE_KEY'}
               </span>
             </div>
             <p className="text-[12.5px] leading-relaxed">
               Pending invitation created for <strong>{createdInv.invited_email}</strong> as{' '}
-              <span className="capitalize font-semibold">{createdInv.assigned_role}</span> on{' '}
-              <strong>{createdInv.project_name || activeProject?.name}</strong>.
-              Access is granted only after the recipient explicitly accepts.
+              <span className="capitalize font-semibold">{createdInv.assigned_role}</span>
+              {createdInv.project_name && createdInv.project_id ? (
+                <>
+                  {' '}
+                  on <strong>{createdInv.project_name}</strong>
+                </>
+              ) : (
+                ' for your workspace'
+              )}
+              . Membership is granted only after explicit acceptance.
             </p>
-            {createdInv.email_delivery_error && deliveryStatus !== 'sent' && deliveryStatus !== 'delivered' && (
-              <p className="text-[11.5px] pt-1 font-medium">
-                Delivery detail: {createdInv.email_delivery_error}
-              </p>
-            )}
+            {createdInv.email_delivery_error &&
+              deliveryStatus !== 'sent' &&
+              deliveryStatus !== 'delivered' && (
+                <p className="text-[11.5px] pt-1 font-medium">
+                  Detail: {createdInv.email_delivery_error}
+                </p>
+              )}
           </div>
 
           {createdInv.invite_url && (
@@ -167,15 +204,14 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
                   className="flex-1 px-3 py-2 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] font-mono-code text-[11.5px] text-[#242821]"
                 />
                 <SecondaryButton type="button" onClick={handleCopyLink}>
-                  {copied ? <Check size={14} className="text-[#4A7C59]" /> : <Copy size={14} />}
+                  {copied ? (
+                    <Check size={14} className="text-[#4A7C59]" />
+                  ) : (
+                    <Copy size={14} />
+                  )}
                   <span>{copied ? 'Copied' : 'Copy Link'}</span>
                 </SecondaryButton>
               </div>
-              <p className="text-[11px] text-[#6F7169]">
-                {deliveryStatus === 'sent' || deliveryStatus === 'delivered'
-                  ? 'The invitation email has been accepted by the mail provider. You can also share this single-use link directly.'
-                  : 'Use the copyable single-use invitation link above, or retry email delivery once backend mail credentials are configured.'}
-              </p>
             </div>
           )}
 
@@ -214,28 +250,28 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
 
           <div>
             <label className="block text-[12.5px] font-medium text-[#242821] mb-1.5">
-              Project Access
+              Project Assignment (Optional)
             </label>
-            {project || projects.length <= 1 ? (
+            {project ? (
               <div className="px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13px] font-semibold text-[#242821] flex items-center justify-between">
-                <span>{activeProject?.name || 'Selected Project'}</span>
+                <span>{project.name}</span>
                 <span className="inline-flex items-center gap-1 text-[11px] font-normal text-[#4A7C59]">
                   <ShieldCheck size={13} /> Owner / Admin Controlled
                 </span>
               </div>
             ) : (
               <select
+                aria-label="Project assignment"
                 value={selectedProjectId}
                 onChange={(e) => setSelectedProjectId(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13px]"
               >
-                {projects
-                  .filter((p) => !p.user_role || p.user_role === 'owner' || p.user_role === 'admin')
-                  .map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
+                <option value="">Workspace access only (No specific project)</option>
+                {manageableProjects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
               </select>
             )}
           </div>
@@ -249,14 +285,14 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="Enter collaborator's email address"
+              placeholder="collaborator@gmail.com"
               className="w-full px-3.5 py-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[13.5px] focus:outline-none focus:border-[#4A7C59]"
             />
           </div>
 
           <div>
             <label className="block text-[12.5px] font-medium text-[#242821] mb-1.5">
-              Project Role
+              Role
             </label>
             <div className="space-y-2">
               {ROLE_OPTIONS.map((opt) => {
@@ -295,9 +331,8 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
             </SecondaryButton>
             <PrimaryButton
               type="submit"
-              disabled={!activeProject}
               loading={sending}
-              loadingText="Sending invitations..."
+              loadingText="Sending invitation..."
             >
               Send Invitation
             </PrimaryButton>

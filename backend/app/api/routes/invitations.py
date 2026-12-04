@@ -15,7 +15,7 @@ from app.api.deps import get_current_user, verify_project_access
 from app.db.database import get_db
 from app.models.invitation import Invitation
 from app.models.project import Project
-from app.models.user import MemberRole, ProjectMember, User
+from app.models.user import MemberRole, ProjectMember, User, WorkspaceMember
 from app.schemas.project import (
     InvitationAcceptRequest,
     InvitationCreate,
@@ -30,6 +30,8 @@ from app.services.invitation_service import (
     generate_invitation_token,
     hash_invitation_token,
     send_invitation_email,
+    send_owner_response_email,
+    send_supabase_admin_invitation,
     serialize_invitation,
 )
 from app.services.workspace_events import (
@@ -161,6 +163,7 @@ async def preview_invitation(
     owner_name = (owner.name or owner.username) if owner else (
         (inv.inviter.name or inv.inviter.username) if inv.inviter else "Project Owner"
     )
+    owner_email = owner.email if owner else (inv.inviter.email if inv.inviter else None)
     can_accept = email_matches and inv.status == "pending"
     reason: Optional[str] = None
     if not email_matches:
@@ -170,13 +173,20 @@ async def preview_invitation(
 
     return InvitationPreviewResponse(
         id=inv.id,
+        workspace_id=getattr(inv, "workspace_id", None) or inv.invited_by,
         project_id=inv.project_id,
-        project_name=inv.project.name if inv.project else "Workspace",
+        assigned_project_ids=list(getattr(inv, "assigned_project_ids", None) or ([] if not inv.project_id else [inv.project_id])),
+        project_name=inv.project.name if inv.project else "CodeSync Workspace",
+        project_description=inv.project.description if inv.project else None,
         owner_name=owner_name,
+        owner_email=owner_email,
         invited_email=inv.invited_email,
+        invited_supabase_user_id=getattr(inv, "invited_supabase_user_id", None),
         assigned_role=inv.assigned_role,
         status=inv.status,
+        created_at=inv.created_at,
         expires_at=inv.expires_at,
+        responded_at=getattr(inv, "responded_at", None) or inv.accepted_at,
         email_matches=email_matches,
         can_accept=can_accept,
         reason=reason,
@@ -199,12 +209,17 @@ async def create_workspace_invitation(
         owner = o_res.scalar_one_or_none()
         owner_name = (owner.name or owner.username) if owner else None
 
+    for extra_pid in invite_in.assigned_project_ids:
+        if extra_pid != invite_in.project_id:
+            await verify_project_access(extra_pid, current_user, db, MemberRole.ADMIN)
+
     inv, invite_url, delivery = await create_or_refresh_project_invitation(
         project=project,
         invited_email_raw=str(invite_in.email),
         assigned_role=invite_in.role,
         invited_by_user=current_user,
         db=db,
+        assigned_project_ids=invite_in.assigned_project_ids,
     )
     await db.flush()
     pending_notif = None
@@ -295,34 +310,64 @@ async def accept_invitation(
 
     now = datetime.now(timezone.utc)
     project_obj: Optional[Project] = None
-    granted_role = inv.assigned_role
-    if inv.project_id:
-        proj_res = await db.execute(select(Project).where(Project.id == inv.project_id))
-        project_obj = proj_res.scalar_one_or_none()
-        if not project_obj:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target project no longer exists")
-        existing_res = await db.execute(
-            select(ProjectMember).where(
-                ProjectMember.project_id == project_obj.id,
-                ProjectMember.user_id == current_user.id,
+    granted_role = (
+        MemberRole.EDITOR if inv.assigned_role == MemberRole.OWNER else inv.assigned_role
+    )
+    target_workspace_id = getattr(inv, "workspace_id", None) or inv.invited_by
+    if target_workspace_id and target_workspace_id != current_user.id:
+        ws_res = await db.execute(
+            select(WorkspaceMember).where(
+                WorkspaceMember.workspace_id == target_workspace_id,
+                WorkspaceMember.user_id == current_user.id,
             )
         )
-        if not existing_res.scalar_one_or_none() and project_obj.owner_id != current_user.id:
-            granted_role = (
-                MemberRole.EDITOR if inv.assigned_role == MemberRole.OWNER else inv.assigned_role
-            )
+        if not ws_res.scalar_one_or_none():
             db.add(
-                ProjectMember(
-                    project_id=project_obj.id,
+                WorkspaceMember(
+                    workspace_id=target_workspace_id,
                     user_id=current_user.id,
                     role=granted_role,
                     invited_by=inv.invited_by,
                 )
             )
-        project_obj.visibility = "shared"
+
+    project_targets = []
+    for pid in ([inv.project_id] if inv.project_id else []) + list(
+        getattr(inv, "assigned_project_ids", None) or []
+    ):
+        if pid and pid not in project_targets:
+            project_targets.append(pid)
+
+    for pid in project_targets:
+        proj_res = await db.execute(select(Project).where(Project.id == pid))
+        proj_item = proj_res.scalar_one_or_none()
+        if not proj_item:
+            if pid == inv.project_id:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target project no longer exists")
+            continue
+        if pid == inv.project_id or project_obj is None:
+            project_obj = proj_item
+        existing_res = await db.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == proj_item.id,
+                ProjectMember.user_id == current_user.id,
+            )
+        )
+        if not existing_res.scalar_one_or_none() and proj_item.owner_id != current_user.id:
+            db.add(
+                ProjectMember(
+                    project_id=proj_item.id,
+                    user_id=current_user.id,
+                    role=granted_role,
+                    invited_by=inv.invited_by,
+                )
+            )
+        proj_item.visibility = "shared"
 
     inv.status = "accepted"
     inv.accepted_at = now
+    inv.responded_at = now
+    inv.invited_supabase_user_id = current_user.supabase_user_id
     inv.invitation_token_hash = None  # Invalidate single-use token immediately
 
     actor_name = current_user.name or current_user.username
@@ -341,10 +386,23 @@ async def accept_invitation(
     if project_obj and project_obj.owner_id:
         notify_targets.add(project_obj.owner_id)
     notify_targets.discard(current_user.id)
-    for recipient_id in notify_targets:
+    target_users: list[User] = []
+    if notify_targets:
+        t_res = await db.execute(select(User).where(User.id.in_(notify_targets)))
+        target_users = list(t_res.scalars().all())
+    for recipient_user in target_users:
+        email_delivery = await send_owner_response_email(
+            owner_email=recipient_user.email,
+            owner_name=recipient_user.name or recipient_user.username,
+            recipient_email=inv.invited_email,
+            recipient_name=actor_name,
+            project_name=proj_name,
+            decision="accepted",
+            assigned_role=granted_role.value,
+        )
         n = await create_notification(
             db,
-            recipient_user_id=recipient_id,
+            recipient_user_id=recipient_user.id,
             actor_user_id=current_user.id,
             project_id=project_obj.id if project_obj else None,
             invitation_id=inv.id,
@@ -352,7 +410,13 @@ async def accept_invitation(
             title="Invitation Accepted",
             description=f"{actor_name} accepted your invitation and joined {proj_name} as {granted_role.value.title()}.",
             action_url=f"/projects/{project_obj.id}/ide" if project_obj else "/workspace/team",
-            meta={"role": granted_role.value},
+            meta={
+                "role": granted_role.value,
+                "decision": "accepted",
+                "response_email_dispatched": email_delivery.dispatched,
+                "response_email_status": email_delivery.status,
+                "response_email_error": email_delivery.error,
+            },
         )
         created_notifs.append(n)
 
@@ -368,13 +432,14 @@ async def accept_invitation(
     return serialize_invitation(inv)
 
 
-@router.post("/invitations/{invitation_id}/decline", response_model=InvitationResponse)
-async def decline_invitation(
+async def _handle_invitation_rejection(
     invitation_id: UUID,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """Decline a pending invitation addressed to the authenticated user."""
+    *,
+    target_status: str,
+    current_user: User,
+    db: AsyncSession,
+) -> InvitationResponse:
+    """Reject or decline a pending invitation, record responded_at, and notify the owner in-app and by email."""
     inv = await _get_invitation_or_404(invitation_id, db)
     if expire_if_needed(inv):
         await db.commit()
@@ -382,14 +447,16 @@ async def decline_invitation(
     if inv.invited_email.lower() != current_user.email.lower():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only the invited recipient can decline this invitation.",
+            detail="Only the invited recipient can reject this invitation.",
         )
     if inv.status != "pending":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invitation is no longer pending ({inv.status}).",
         )
-    inv.status = "declined"
+    now = datetime.now(timezone.utc)
+    inv.status = target_status
+    inv.responded_at = now
     inv.invitation_token_hash = None
     actor_name = current_user.name or current_user.username
     proj_name = inv.project.name if inv.project else "CodeSync Workspace"
@@ -399,31 +466,81 @@ async def decline_invitation(
             project_id=inv.project_id,
             actor_user_id=current_user.id,
             event_type="invitation_declined",
-            description=f"declined the invitation to join as {inv.assigned_role.value.title()}",
+            description=f"{target_status} the invitation to join as {inv.assigned_role.value.title()}",
+            meta={"decision": target_status},
         )
-    dec_notif = None
-    if inv.invited_by and inv.invited_by != current_user.id:
-        dec_notif = await create_notification(
-            db,
-            recipient_user_id=inv.invited_by,
-            actor_user_id=current_user.id,
-            project_id=inv.project_id,
-            invitation_id=inv.id,
-            event_type="invitation_declined",
-            title="Invitation Declined",
-            description=f"{actor_name} declined the invitation to collaborate on {proj_name}.",
-            action_url="/workspace/team",
-        )
+    notify_targets = {inv.invited_by}
+    if inv.project and inv.project.owner_id:
+        notify_targets.add(inv.project.owner_id)
+    notify_targets.discard(current_user.id)
+
+    created_notifs = []
+    if notify_targets:
+        t_res = await db.execute(select(User).where(User.id.in_(notify_targets)))
+        for owner_user in t_res.scalars().all():
+            email_delivery = await send_owner_response_email(
+                owner_email=owner_user.email,
+                owner_name=owner_user.name or owner_user.username,
+                recipient_email=inv.invited_email,
+                recipient_name=actor_name,
+                project_name=proj_name,
+                decision=target_status,
+                assigned_role=inv.assigned_role.value,
+            )
+            notif = await create_notification(
+                db,
+                recipient_user_id=owner_user.id,
+                actor_user_id=current_user.id,
+                project_id=inv.project_id,
+                invitation_id=inv.id,
+                event_type="invitation_declined",
+                title="Invitation Rejected" if target_status == "rejected" else "Invitation Declined",
+                description=f"Your invitation to {inv.invited_email} for {proj_name} was rejected.",
+                action_url="/workspace/team",
+                meta={
+                    "role": inv.assigned_role.value,
+                    "decision": target_status,
+                    "recipient_email": inv.invited_email,
+                    "response_email_dispatched": email_delivery.dispatched,
+                    "response_email_status": email_delivery.status,
+                    "response_email_error": email_delivery.error,
+                },
+            )
+            created_notifs.append(notif)
     await db.commit()
-    if dec_notif:
+    for notif in created_notifs:
         await push_notification_ws(
-            dec_notif,
+            notif,
             actor_name=actor_name,
             project_name=proj_name,
-            invitation_status="declined",
+            invitation_status=target_status,
         )
     inv = await _get_invitation_or_404(inv.id, db)
     return serialize_invitation(inv)
+
+
+@router.post("/invitations/{invitation_id}/decline", response_model=InvitationResponse)
+async def decline_invitation(
+    invitation_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Decline a pending invitation addressed to the authenticated user."""
+    return await _handle_invitation_rejection(
+        invitation_id, target_status="declined", current_user=current_user, db=db
+    )
+
+
+@router.post("/invitations/{invitation_id}/reject", response_model=InvitationResponse)
+async def reject_invitation(
+    invitation_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Reject a pending invitation addressed to the authenticated user."""
+    return await _handle_invitation_rejection(
+        invitation_id, target_status="rejected", current_user=current_user, db=db
+    )
 
 
 @router.post("/invitations/{invitation_id}/resend", response_model=InvitationResponse)
@@ -447,13 +564,19 @@ async def resend_invitation(
     inv.expires_at = datetime.now(timezone.utc) + timedelta(days=7)
     inv.invited_by = current_user.id
     invite_url = build_invite_url(raw_token)
-    delivery = await send_invitation_email(
-        inv.invited_email,
-        inv.project.name if inv.project else "CodeSync Workspace",
-        current_user.name or current_user.username,
-        inv.assigned_role.value,
-        invite_url,
+    delivery, supabase_uid = await send_supabase_admin_invitation(
+        recipient_email=inv.invited_email,
+        invitation_id=inv.id,
+        workspace_id=getattr(inv, "workspace_id", None) or inv.invited_by,
+        project_id=inv.project_id,
+        project_name=inv.project.name if inv.project else "CodeSync Workspace",
+        inviter_name=current_user.name or current_user.username,
+        assigned_role=inv.assigned_role.value,
+        invite_url=invite_url,
+        raw_token=raw_token,
     )
+    if supabase_uid and not inv.invited_supabase_user_id:
+        inv.invited_supabase_user_id = supabase_uid
     apply_delivery_result(inv, delivery)
     await db.commit()
     inv = await _get_invitation_or_404(inv.id, db)
@@ -472,7 +595,13 @@ async def cancel_invitation(
             await verify_project_access(inv.project_id, current_user, db, MemberRole.ADMIN)
         else:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to revoke this invitation")
+    if inv.status == "accepted":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Accepted invitations cannot be cancelled.",
+        )
     inv.status = "revoked"
+    inv.responded_at = datetime.now(timezone.utc)
     inv.invitation_token_hash = None
     if inv.project_id:
         await record_activity(
@@ -502,6 +631,47 @@ async def get_workspace_team(
     project_map = {p.id: p for p in projects}
 
     members_map: dict[UUID, dict] = {}
+    prio = {"owner": 4, "admin": 3, "editor": 2, "viewer": 1}
+
+    def _ensure_member_entry(u: User, role_val: str) -> dict:
+        entry = members_map.get(u.id)
+        if entry is None:
+            entry = {
+                "user_id": str(u.id),
+                "name": u.name or u.username,
+                "username": u.username,
+                "email": u.email,
+                "role": role_val,
+                "status": compute_effective_status(u),
+                "last_active": u.last_active.isoformat() if u.last_active else None,
+                "joined_at": u.created_at.isoformat() if u.created_at else None,
+                "projects": [],
+            }
+            members_map[u.id] = entry
+        elif prio.get(role_val, 0) > prio.get(entry["role"], 0):
+            entry["role"] = role_val
+        return entry
+
+    # Include current workspace owner and accepted WorkspaceMembers when workspace or project memberships exist
+    ws_res = await db.execute(
+        select(WorkspaceMember)
+        .options(selectinload(WorkspaceMember.user), selectinload(WorkspaceMember.workspace_owner))
+        .where(
+            or_(
+                WorkspaceMember.workspace_id == current_user.id,
+                WorkspaceMember.user_id == current_user.id,
+            )
+        )
+    )
+    ws_rows = ws_res.scalars().all()
+    if ws_rows or project_ids:
+        _ensure_member_entry(current_user, "owner")
+    for wm in ws_rows:
+        if wm.workspace_owner:
+            _ensure_member_entry(wm.workspace_owner, "owner")
+        if wm.user:
+            _ensure_member_entry(wm.user, wm.role.value)
+
     if project_ids:
         pm_res = await db.execute(
             select(ProjectMember)
@@ -511,21 +681,7 @@ async def get_workspace_team(
         for pm in pm_res.scalars().all():
             if not pm.user:
                 continue
-            u = pm.user
-            entry = members_map.setdefault(
-                u.id,
-                {
-                    "user_id": str(u.id),
-                    "name": u.name or u.username,
-                    "username": u.username,
-                    "email": u.email,
-                    "role": pm.role.value,
-                    "status": compute_effective_status(u),
-                    "last_active": u.last_active.isoformat() if u.last_active else None,
-                    "joined_at": u.created_at.isoformat() if u.created_at else None,
-                    "projects": [],
-                },
-            )
+            entry = _ensure_member_entry(pm.user, pm.role.value)
             proj = project_map.get(pm.project_id)
             if proj:
                 entry["projects"].append(
@@ -535,9 +691,6 @@ async def get_workspace_team(
                         "role": pm.role.value,
                     }
                 )
-            prio = {"owner": 4, "admin": 3, "editor": 2, "viewer": 1}
-            if prio.get(pm.role.value, 0) > prio.get(entry["role"], 0):
-                entry["role"] = pm.role.value
 
     return {
         "members": list(members_map.values()),

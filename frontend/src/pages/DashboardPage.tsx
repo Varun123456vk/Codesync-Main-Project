@@ -332,11 +332,11 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
   const handleDeclineIncomingInvite = async (inv: Invitation) => {
     setInviteActionId(inv.id);
     try {
-      await teamApi.declineInvitation(inv.id);
+      await teamApi.rejectInvitation(inv.id);
       setIncomingInvites((prev) => prev.filter((item) => item.id !== inv.id));
     } catch (err: any) {
       setProjectsError(
-        err?.response?.data?.detail || 'Could not decline project invitation.'
+        err?.response?.data?.detail || 'Could not reject project invitation.'
       );
     } finally {
       setInviteActionId(null);
@@ -700,23 +700,32 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                     key={inv.id}
                     className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-white border border-[#E6DED1] px-3.5 py-2.5"
                   >
-                    <div className="text-[12.5px]">
-                      <span className="font-semibold text-[#242821]">
-                        {inv.project_name || 'CodeSync Project'}
-                      </span>{' '}
-                      <span className="text-[#6F7169]">
-                        • Invited as <strong className="capitalize">{inv.assigned_role || inv.role}</strong>
-                        {inv.owner_name ? ` by ${inv.owner_name}` : ''}
-                      </span>
+                    <div className="text-[12.5px] space-y-0.5">
+                      <div>
+                        <span className="font-semibold text-[#242821]">
+                          {inv.project_name || 'CodeSync Project'}
+                        </span>{' '}
+                        <span className="text-[#6F7169]">
+                          • Invited as <strong className="capitalize">{inv.assigned_role || inv.role}</strong>
+                          {inv.owner_name ? ` by ${inv.owner_name}` : ''}
+                          {inv.owner_email ? ` (${inv.owner_email})` : ''}
+                        </span>
+                      </div>
+                      {(inv.project_description || inv.created_at) && (
+                        <div className="text-[11px] text-[#6F7169]">
+                          {inv.project_description ? `${inv.project_description} • ` : ''}
+                          Invited {new Date(inv.created_at).toLocaleDateString()}
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         disabled={inviteActionId === inv.id}
                         onClick={() => handleDeclineIncomingInvite(inv)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#FAF6F0] text-[12px] font-medium text-[#6F7169] cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border border-[#E6B8B5] bg-white hover:bg-[#FDECEB] text-[12px] font-medium text-[#9E3530] cursor-pointer"
                       >
-                        <X size={13} /> Decline
+                        <X size={13} /> Reject Invitation
                       </button>
                       <button
                         type="button"

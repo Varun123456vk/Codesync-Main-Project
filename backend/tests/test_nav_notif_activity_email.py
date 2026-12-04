@@ -74,14 +74,13 @@ def test_settings_recent_notifications_ws_activity_and_presence(monkeypatch):
         async def __aexit__(self, *args):
             return False
 
-        async def post(self, url, headers=None, json=None):
-            captured_emails.append({"url": url, "json": json})
-            if json and "failbounce" in str(json.get("to", [""])[0]):
-                return httpx.Response(422, text="Invalid test domain")
-            return httpx.Response(200, json={"id": f"re_msg_{len(captured_emails)}"})
+        async def post(self, url, params=None, headers=None, json=None):
+            captured_emails.append({"url": url, "params": params, "headers": headers, "json": json})
+            if json and "failbounce" in str(json.get("email", "")):
+                return httpx.Response(500, text="Supabase invite delivery failed")
+            return httpx.Response(200, json={"id": str(uuid.uuid4()), "email": (json or {}).get("email")})
 
-    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test_dummy_key")
-    monkeypatch.setattr(settings, "EMAIL_FROM", "CodeSync <invites@codesync.io>")
+    monkeypatch.setattr(settings, "SUPABASE_SERVICE_ROLE_KEY", "sb_service_role_test")
     monkeypatch.setattr(httpx, "AsyncClient", _FakeResendClient)
 
     with TestClient(app) as client:
@@ -135,17 +134,16 @@ def test_settings_recent_notifications_ws_activity_and_presence(monkeypatch):
             inv_id = inv_data["id"]
             assert inv_data["email_dispatched"] is True
             assert inv_data["email_delivery_status"] == "sent"
-            assert inv_data["email_provider"] == "resend"
+            assert inv_data["email_provider"] == "supabase_auth"
 
-            # Verify exact Subject and body format from requirements
+            # Verify Supabase Admin inviteUserByEmail payload
             assert len(captured_emails) == 1
-            sent_payload = captured_emails[0]["json"]
-            assert sent_payload["subject"] == "You're invited to collaborate on CodeSync"
-            assert "Owner Alpha Updated has invited you to collaborate on" in sent_payload["text"]
-            assert "Your assigned role: Editor" in sent_payload["text"]
-            assert "This invitation expires in 7 days." in sent_payload["text"]
-            assert "— CodeSync Team" in sent_payload["text"]
-            assert "Accept Invitation" in sent_payload["html"]
+            sent_call = captured_emails[0]
+            assert sent_call["url"].endswith("/auth/v1/invite")
+            assert sent_call["json"]["email"] == user_b["email"]
+            assert sent_call["json"]["data"]["inviter_name"] == "Owner Alpha Updated"
+            assert sent_call["json"]["data"]["assigned_role"] == "editor"
+            assert "/auth/callback?redirect=" in sent_call["json"]["redirect_to"]
 
             # WebSocket received live notification immediately
             ws_msg = ws_notif_b.receive_json()
@@ -158,16 +156,7 @@ def test_settings_recent_notifications_ws_activity_and_presence(monkeypatch):
             a_entry = next(m for m in team_snap["members"] if m["user_id"] == user_a["id"])
             assert a_entry["status"] == "Online"
 
-        # Simulate Resend delivered webhook event -> status becomes delivered
-        wh = client.post(
-            "/api/webhooks/resend",
-            json={"type": "email.delivered", "data": {"email_id": "re_msg_1"}},
-        )
-        assert wh.status_code == 200
-        proj_invs = client.get(f"/api/projects/{pid}/invitations", headers=h_a).json()
-        assert next(i for i in proj_invs if i["id"] == inv_id)["email_delivery_status"] == "delivered"
-
-        # Simulate failed email dispatch -> delivery_status == "failed" with error details
+        # Simulate failed Supabase invite dispatch -> delivery_status == "failed" with error details
         fail_inv = client.post(
             f"/api/projects/{pid}/invitations",
             headers=h_a,
@@ -176,7 +165,7 @@ def test_settings_recent_notifications_ws_activity_and_presence(monkeypatch):
         assert fail_inv.status_code == 201
         assert fail_inv.json()["email_dispatched"] is False
         assert fail_inv.json()["email_delivery_status"] == "failed"
-        assert "422" in (fail_inv.json()["email_delivery_error"] or "")
+        assert "500" in (fail_inv.json()["email_delivery_error"] or "")
 
         # 4. Notifications list, authorization isolation, mark read, accept -> notifies Owner A
         b_notifs = client.get("/api/notifications", headers=h_b).json()

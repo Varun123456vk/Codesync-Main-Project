@@ -61,6 +61,8 @@ class RateLimitMiddleware:
             return "auth", settings.RATE_LIMIT_AUTH_PER_MINUTE
         if "/invitations" in path and (method in ("POST", "DELETE") or "/preview" in path):
             return "invite", settings.RATE_LIMIT_INVITE_PER_MINUTE
+        if path.startswith("/api/integrations/email") and (method == "POST" or "/connect" in path):
+            return "email_integration", settings.RATE_LIMIT_EXEC_PER_MINUTE
         if "/run" in path or "/debug-sessions" in path:
             return "exec", settings.RATE_LIMIT_EXEC_PER_MINUTE
         return "api", settings.RATE_LIMIT_PER_MINUTE

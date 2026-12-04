@@ -4,6 +4,15 @@ import type {
   CodeChangeCheck,
   DebugSession,
   DiagnosticItem,
+  EmailInboxListResponse,
+  EmailIntegrationAccount,
+  EmailIntegrationsListResponse,
+  EmailMessageDetail,
+  EmailOAuthStartResponse,
+  EmailProfileResponse,
+  EmailProviderName,
+  EmailSendRequest,
+  EmailSendResponse,
   FileDiff,
   GitHubConnectionStatus,
   GitHubImportProgressResponse,
@@ -229,10 +238,17 @@ export const teamApi = {
   createInvitation: async (
     email: string,
     role: MemberRole,
-    project_id?: string | null
+    project_id?: string | null,
+    assigned_project_ids?: string[]
   ) =>
-    (await apiClient.post<Invitation>('/invitations', { email, role, project_id }))
-      .data,
+    (
+      await apiClient.post<Invitation>('/invitations', {
+        email,
+        role,
+        project_id: project_id || undefined,
+        assigned_project_ids: assigned_project_ids || [],
+      })
+    ).data,
   acceptInvitation: async (invitationId: string, token?: string | null) =>
     (
       await apiClient.post<Invitation>(`/invitations/${invitationId}/accept`, {
@@ -241,6 +257,8 @@ export const teamApi = {
     ).data,
   declineInvitation: async (invitationId: string) =>
     (await apiClient.post<Invitation>(`/invitations/${invitationId}/decline`)).data,
+  rejectInvitation: async (invitationId: string) =>
+    (await apiClient.post<Invitation>(`/invitations/${invitationId}/reject`)).data,
   resendInvitation: async (id: string) =>
     (await apiClient.post<Invitation>(`/invitations/${id}/resend`)).data,
   cancelInvitation: async (id: string) =>
@@ -450,6 +468,64 @@ export const githubApi = {
     (
       await apiClient.delete<GitHubConnectionStatus>(
         '/integrations/github/connection'
+      )
+    ).data,
+};
+
+export const emailIntegrationsApi = {
+  list: async () =>
+    (await apiClient.get<EmailIntegrationsListResponse>('/integrations/email'))
+      .data,
+  startConnect: async (provider: EmailProviderName, redirectAfter?: string) =>
+    (
+      await apiClient.get<EmailOAuthStartResponse>(
+        `/integrations/email/${provider}/connect`,
+        {
+          params: redirectAfter ? { redirect_after: redirectAfter } : undefined,
+        }
+      )
+    ).data,
+  disconnect: async (integrationId: string) =>
+    (
+      await apiClient.post<EmailIntegrationAccount>(
+        `/integrations/email/${integrationId}/disconnect`
+      )
+    ).data,
+  profile: async (integrationId: string) =>
+    (
+      await apiClient.get<EmailProfileResponse>(
+        `/integrations/email/${integrationId}/profile`
+      )
+    ).data,
+  refresh: async (integrationId: string) =>
+    (
+      await apiClient.post<EmailIntegrationAccount>(
+        `/integrations/email/${integrationId}/refresh`
+      )
+    ).data,
+  send: async (integrationId: string, payload: EmailSendRequest) =>
+    (
+      await apiClient.post<EmailSendResponse>(
+        `/integrations/email/${integrationId}/send`,
+        payload
+      )
+    ).data,
+  listMessages: async (
+    integrationId: string,
+    params?: { limit?: number; page_token?: string; q?: string }
+  ) =>
+    (
+      await apiClient.get<EmailInboxListResponse>(
+        `/integrations/email/${integrationId}/messages`,
+        { params }
+      )
+    ).data,
+  getMessage: async (integrationId: string, messageId: string) =>
+    (
+      await apiClient.get<EmailMessageDetail>(
+        `/integrations/email/${integrationId}/messages/${encodeURIComponent(
+          messageId
+        )}`
       )
     ).data,
 };

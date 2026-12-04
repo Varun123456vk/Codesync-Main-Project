@@ -469,6 +469,7 @@ async def invite_to_project(
         assigned_role=invite_in.role,
         invited_by_user=current_user,
         db=db,
+        assigned_project_ids=invite_in.assigned_project_ids,
     )
     await db.flush()
     target_user = (
@@ -549,6 +550,10 @@ async def resend_project_invitation(
         current_user.name or current_user.username,
         inv.assigned_role.value,
         invite_url,
+        invitation_id=inv.id,
+        workspace_id=project.owner_id,
+        project_id=project.id,
+        raw_token=raw_token,
     )
     apply_delivery_result(inv, delivery)
     await db.commit()

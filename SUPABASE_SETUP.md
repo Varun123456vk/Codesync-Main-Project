@@ -35,6 +35,8 @@ SUPABASE_JWKS_URL=https://<your-project-ref>.supabase.co/auth/v1/.well-known/jwk
 SUPABASE_AUDIENCE=authenticated
 # Optional fallback only if using legacy symmetric HS256 JWTs:
 SUPABASE_JWT_SECRET=
+# Required on backend for Supabase Admin inviteUserByEmail collaborator invitations:
+SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
 ```
 
 > **Security Note:** Never expose the `service_role` key or database password in frontend environment files.
@@ -156,4 +158,31 @@ Verifies:
 - Automatic CodeSync user profile provisioning.
 - Token expiration and invalid token rejection (HTTP 401).
 - Unauthenticated request prevention.
+
+---
+
+## 9. Project Invitations, Email Delivery & Row Level Security (RLS)
+
+### Real Email Delivery (Resend or Gmail SMTP)
+To send actual project invitation emails and owner rejection/acceptance notifications, configure **either Resend** or **SMTP** in `codesync/.env`:
+
+```bash
+# Option A: Resend HTTPS API (Recommended)
+RESEND_API_KEY=re_your_api_key
+EMAIL_FROM="CodeSync <onboarding@resend.dev>"
+
+# Option B: Gmail SMTP (App Password)
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=your-account@gmail.com
+SMTP_PASSWORD=your-16-char-app-password
+SMTP_FROM_EMAIL=your-account@gmail.com
+SMTP_USE_TLS=true
+```
+
+> If neither provider is configured, CodeSync records `email_delivery_status = "not_configured"` honestly and surfaces an inline notification/copyable single-use invitation link without pretending mail was sent.
+
+### Row Level Security (RLS) for Direct Supabase PostgreSQL
+If connecting your database directly to a hosted Supabase Postgres instance, run [supabase/rls_policies.sql](./supabase/rls_policies.sql) in **Supabase Dashboard -> SQL Editor** (Alembic migration `e1b2c4d6f890` also enables RLS automatically and creates `auth.uid()` policies whenever the `auth` schema exists).
+
 

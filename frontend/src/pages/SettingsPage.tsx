@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Bell,
   CheckCircle2,
   Code2,
   LogOut,
+  Mail,
   Save,
   ShieldCheck,
   User as UserIcon,
@@ -14,6 +15,7 @@ import { useLoading } from '../context/LoadingContext';
 import { authApi } from '../services/api';
 import { WorkspaceShell } from '../components/layout/WorkspaceShell';
 import { ErrorState, InlineLoader } from '../components/common/LoadingStates';
+import { EmailIntegrationSettings } from '../components/integrations/EmailIntegrationSettings';
 import {
   Avatar,
   PrimaryButton,
@@ -25,6 +27,12 @@ export const SettingsPage: React.FC = () => {
   const { user, supabaseUser, logout, refreshUser } = useAuth();
   const { finishNavigation } = useLoading();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab =
+    searchParams.get('tab') === 'integrations' || searchParams.has('email_oauth')
+      ? 'integrations'
+      : 'account';
+  const [activeTab, setActiveTab] = useState<'account' | 'integrations'>(initialTab);
 
   const [fullName, setFullName] = useState(user?.full_name || user?.name || '');
   const [avatarUrl, setAvatarUrl] = useState(user?.avatar_url || '');
@@ -124,7 +132,7 @@ export const SettingsPage: React.FC = () => {
             Account &amp; Workspace Settings
           </h1>
           <p className="mt-1 text-[13.5px] text-[#6F7169]">
-            Manage your CodeSync profile, IDE defaults, and notification preferences.
+            Manage your CodeSync profile, IDE defaults, notification preferences, and connected email integrations.
           </p>
         </div>
 
@@ -137,6 +145,52 @@ export const SettingsPage: React.FC = () => {
           <span>Sign Out</span>
         </SecondaryButton>
       </div>
+
+      {/* Settings Sub-Navigation */}
+      <div className="mt-5 flex items-center gap-2 border-b border-[#E6DED1] pb-3">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('account');
+            const next = new URLSearchParams(searchParams);
+            next.delete('tab');
+            setSearchParams(next, { replace: true });
+          }}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-[10px] text-[13px] font-medium transition-colors cursor-pointer ${
+            activeTab === 'account'
+              ? 'bg-[#242821] text-white'
+              : 'bg-white border border-[#E6DED1] text-[#4E5149] hover:bg-[#FAF6F0]'
+          }`}
+        >
+          <UserIcon size={14} />
+          <span>Account &amp; Preferences</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('integrations');
+            const next = new URLSearchParams(searchParams);
+            next.set('tab', 'integrations');
+            setSearchParams(next, { replace: true });
+          }}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-[10px] text-[13px] font-medium transition-colors cursor-pointer ${
+            activeTab === 'integrations'
+              ? 'bg-[#4A7C59] text-white'
+              : 'bg-white border border-[#E6DED1] text-[#4E5149] hover:bg-[#FAF6F0]'
+          }`}
+        >
+          <Mail size={14} />
+          <span>Integrations &rarr; Email Accounts</span>
+        </button>
+      </div>
+
+      {activeTab === 'integrations' ? (
+        <div className="mt-6">
+          <EmailIntegrationSettings />
+        </div>
+      ) : (
+        <>
 
       {feedback && (
         <div className="mt-4 px-4 py-2.5 rounded-[10px] bg-[#E5F3E9] border border-[#CBEAD2] text-[#2F6340] text-[13px] flex items-center gap-2">
@@ -357,6 +411,8 @@ export const SettingsPage: React.FC = () => {
           </div>
         </aside>
       </form>
+        </>
+      )}
     </WorkspaceShell>
   );
 };

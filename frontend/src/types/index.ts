@@ -182,17 +182,24 @@ export interface ProjectMember {
 
 export interface Invitation {
   id: string;
+  workspace_id?: string | null;
   project_id?: string | null;
+  assigned_project_ids?: string[];
   project_name?: string | null;
+  project_description?: string | null;
   owner_name?: string | null;
+  owner_email?: string | null;
   email: string;
   invited_email: string;
+  invited_supabase_user_id?: string | null;
   role: MemberRole;
   assigned_role: MemberRole;
-  status: 'pending' | 'accepted' | 'declined' | 'expired' | 'revoked' | string;
+  status: 'pending' | 'accepted' | 'declined' | 'rejected' | 'expired' | 'revoked' | 'cancelled' | string;
   invited_by: string;
+  inviter_id?: string;
   invited_by_name?: string | null;
   accepted_at?: string | null;
+  responded_at?: string | null;
   created_at: string;
   expires_at?: string | null;
   invite_url?: string | null;
@@ -238,13 +245,20 @@ export interface ActivityEventItem {
 
 export interface InvitationPreview {
   id: string;
+  workspace_id?: string | null;
   project_id?: string | null;
+  assigned_project_ids?: string[];
   project_name: string;
+  project_description?: string | null;
   owner_name: string;
+  owner_email?: string | null;
   invited_email: string;
+  invited_supabase_user_id?: string | null;
   assigned_role: MemberRole;
   status: string;
+  created_at?: string | null;
   expires_at?: string | null;
+  responded_at?: string | null;
   email_matches: boolean;
   can_accept: boolean;
   reason?: string | null;
@@ -445,4 +459,126 @@ export interface CdpDebugConsoleEntry {
   stream: 'stdout' | 'stderr' | 'debugger' | 'error';
   text: string;
   timestamp: string;
+}
+
+export type EmailProviderName = 'gmail' | 'outlook';
+
+export type EmailConnectionState =
+  | 'not_connected'
+  | 'connecting'
+  | 'connected'
+  | 'expired'
+  | 'auth_failed'
+  | 'disconnected'
+  | 'disconnecting';
+
+export interface EmailProviderAvailability {
+  provider: EmailProviderName;
+  configured: boolean;
+  missing_env_vars: string[];
+}
+
+export interface EmailIntegrationAccount {
+  id: string;
+  user_id: string;
+  provider: EmailProviderName;
+  email_address: string;
+  display_name?: string | null;
+  provider_user_id?: string | null;
+  scopes: string[];
+  connection_status: EmailConnectionState | string;
+  last_error?: string | null;
+  last_synced_at?: string | null;
+  connected_at?: string | null;
+  disconnected_at?: string | null;
+  token_expires_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmailIntegrationsListResponse {
+  accounts: EmailIntegrationAccount[];
+  providers: EmailProviderAvailability[];
+  encryption_configured: boolean;
+}
+
+export interface EmailOAuthStartResponse {
+  provider: EmailProviderName;
+  authorization_url: string;
+  expires_at: string;
+}
+
+export interface EmailProfileResponse {
+  integration_id: string;
+  provider: EmailProviderName;
+  email_address: string;
+  display_name?: string | null;
+  provider_user_id?: string | null;
+  connection_status: string;
+  last_synced_at?: string | null;
+}
+
+export interface EmailAttachmentInput {
+  filename: string;
+  content_type: string;
+  content_base64: string;
+}
+
+export interface EmailSendRequest {
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  text_body?: string;
+  html_body?: string;
+  attachments?: EmailAttachmentInput[];
+}
+
+export interface EmailSendResponse {
+  success: boolean;
+  provider: EmailProviderName;
+  integration_id: string;
+  message_id?: string | null;
+  from_email: string;
+  to: string[];
+  sent_at: string;
+  detail: string;
+}
+
+export interface EmailAttachmentMetadata {
+  filename: string;
+  content_type?: string | null;
+  size_bytes?: number | null;
+}
+
+export interface EmailMessageSummary {
+  id: string;
+  thread_id?: string | null;
+  subject: string;
+  sender_name?: string | null;
+  sender_email: string;
+  to: string[];
+  snippet: string;
+  received_at?: string | null;
+  is_read: boolean;
+  has_attachments: boolean;
+}
+
+export interface EmailInboxListResponse {
+  integration_id: string;
+  provider: EmailProviderName;
+  email_address: string;
+  messages: EmailMessageSummary[];
+  next_page_token?: string | null;
+  result_size_estimate?: number | null;
+  synced_at: string;
+}
+
+export interface EmailMessageDetail extends EmailMessageSummary {
+  integration_id: string;
+  provider: EmailProviderName;
+  cc: string[];
+  text_body?: string | null;
+  html_body?: string | null;
+  attachments: EmailAttachmentMetadata[];
 }

@@ -117,3 +117,10 @@
 - **Frontend Verification**: `npm.cmd test -- --run` (`3 files, 12 passed`: `ideFunctional.test.tsx` 2/2 + `loadingStates.test.tsx` 7/7 + `phase9.unit.test.tsx` 3/3), `npm.cmd run lint` (`0 errors`, `42 warnings` across 46 files), `npm.cmd run build` (`tsc -b && vite build`, `2851 modules transformed`, built in `5.99s`), `npm.cmd run test:e2e` (`1 passed, 1 credential-gated skipped`).
 - **Live Services Verified Running**: PostgreSQL 17 (`127.0.0.1:5432`), FastAPI backend (`http://127.0.0.1:8000/health` -> `200`), Vite frontend (`http://localhost:5173`).
 - **Environment Limitation**: Docker CLI / Docker Engine is not installed on the current Windows host, so live Docker container execution and interactive live CDP debugging sessions remain blocked by host Docker unavailability until Docker Desktop is installed and `codesync-node-sandbox:latest` is built.
+
+---
+
+### Supabase Auth Invite Collaborator & Email Integration Fix (Completed)
+- **Database Schema & RLS (`c7e2b9a4d510_workspace_invitations_supabase.py`)**: Added `workspace_id`, `assigned_project_ids`, `invited_supabase_user_id` to `project_invitations` and created `workspace_members` with Supabase RLS policies.
+- **Supabase Admin `inviteUserByEmail` (`invitation_service.py`, `invitations.py`, `projects.py`)**: Integrated backend-only `SUPABASE_SERVICE_ROLE_KEY` calls to `POST {SUPABASE_URL}/auth/v1/invite` (`redirect_to=/auth/callback?redirect=/invitations/accept?token=...`), supporting workspace-level and project-assigned invitations, existing user handling, duplicate pending conflict protection (`409`), single-use token validation, acceptance/rejection/cancellation/resend, and real-time Team Directory / Statistics synchronization.
+- **Frontend Workspace & Modal (`TeamWorkspacePage.tsx`, `InviteCollaboratorModal.tsx`)**: Unblocked the **Invite Collaborator** button for workspace owners even with `0` projects, added `Editor` / `Viewer` role selection, optional project assignment, validation, and real-time refresh via `/ws/notifications`.
