@@ -38,3 +38,6 @@ frontend/playwright-report/
 
 # Build
 frontend/dist/
+
+# Runtime project workspaces & asset blobs
+backend/storage/
