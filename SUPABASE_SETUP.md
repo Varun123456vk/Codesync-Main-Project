@@ -35,7 +35,7 @@ SUPABASE_JWKS_URL=https://<your-project-ref>.supabase.co/auth/v1/.well-known/jwk
 SUPABASE_AUDIENCE=authenticated
 # Optional fallback only if using legacy symmetric HS256 JWTs:
 SUPABASE_JWT_SECRET=
-# Required on backend for Supabase Admin inviteUserByEmail collaborator invitations:
+# Optional backend service-role key (never exposed to frontend):
 SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
 ```
 
@@ -163,24 +163,20 @@ Verifies:
 
 ## 9. Project Invitations, Email Delivery & Row Level Security (RLS)
 
-### Real Email Delivery (Resend or Gmail SMTP)
-To send actual project invitation emails and owner rejection/acceptance notifications, configure **either Resend** or **SMTP** in `codesync/.env`:
+### Real Email Delivery (Official Gmail SMTP)
+CodeSync uses Gmail SMTP (`CodeSync Team <codesync.workspace@gmail.com>`) as its single invitation and collaboration email delivery channel so Supabase Auth remains focused on account signup/confirmation and password resets without sending duplicate invitation emails. Configure `codesync/.env`:
 
 ```bash
-# Option A: Resend HTTPS API (Recommended)
-RESEND_API_KEY=re_your_api_key
-EMAIL_FROM="CodeSync <onboarding@resend.dev>"
-
-# Option B: Gmail SMTP (App Password)
 SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
-SMTP_USER=your-account@gmail.com
+SMTP_USERNAME=codesync.workspace@gmail.com
 SMTP_PASSWORD=your-16-char-app-password
-SMTP_FROM_EMAIL=your-account@gmail.com
+SMTP_FROM_EMAIL=codesync.workspace@gmail.com
+SMTP_FROM_NAME=CodeSync Team
 SMTP_USE_TLS=true
 ```
 
-> If neither provider is configured, CodeSync records `email_delivery_status = "not_configured"` honestly and surfaces an inline notification/copyable single-use invitation link without pretending mail was sent.
+> If `SMTP_PASSWORD` is not configured, CodeSync records `email_delivery_status = "not_configured"` honestly and surfaces a copyable single-use invitation link without pretending mail was sent. See [EMAIL_INTEGRATION_SETUP.md](./EMAIL_INTEGRATION_SETUP.md) for full details.
 
 ### Row Level Security (RLS) for Direct Supabase PostgreSQL
 If connecting your database directly to a hosted Supabase Postgres instance, run [supabase/rls_policies.sql](./supabase/rls_policies.sql) in **Supabase Dashboard -> SQL Editor** (Alembic migration `e1b2c4d6f890` also enables RLS automatically and creates `auth.uid()` policies whenever the `auth` schema exists).

@@ -87,36 +87,46 @@ def test_full_multiuser_invitation_workflow_with_email_rejection_and_yjs(monkeyp
 
     captured_emails: list[dict] = []
 
-    class _FakeResp:
-        def __init__(self, status_code: int, payload: dict):
-            self.status_code = status_code
-            self._payload = payload
-            self.content = json.dumps(payload).encode("utf-8")
-            self.text = json.dumps(payload)
-
-        def json(self):
-            return self._payload
-
-    class _FakeAsyncClient:
-        def __init__(self, *args, **kwargs):
+    class _MockSMTP:
+        def __init__(self, host, port, timeout=None):
             pass
 
-        async def __aenter__(self):
+        def __enter__(self):
             return self
 
-        async def __aexit__(self, *args):
+        def __exit__(self, *args):
             return False
 
-        async def post(self, url, params=None, headers=None, json=None):
-            captured_emails.append({"url": url, "json": json})
-            if url.endswith("/auth/v1/invite"):
-                return _FakeResp(200, {"id": str(uuid.uuid4()), "email": (json or {}).get("email")})
-            return _FakeResp(200, {"id": f"re_msg_{len(captured_emails)}"})
+        def ehlo(self):
+            pass
 
-    monkeypatch.setattr(settings, "SUPABASE_SERVICE_ROLE_KEY", "sb_service_role_multiuser")
-    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test_multiuser_key")
-    monkeypatch.setattr(settings, "EMAIL_FROM", "CodeSync <noreply@codesync.io>")
-    monkeypatch.setattr("app.services.invitation_service.httpx.AsyncClient", _FakeAsyncClient)
+        def starttls(self, context=None):
+            pass
+
+        def login(self, user, password):
+            pass
+
+        def send_message(self, msg):
+            plain_part = msg.get_body(preferencelist=("plain",))
+            captured_emails.append(
+                {
+                    "to": [str(msg["To"])],
+                    "subject": str(msg["Subject"]),
+                    "text": plain_part.get_content() if plain_part else "",
+                }
+            )
+            return {}
+
+        def quit(self):
+            pass
+
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PORT", 587)
+    monkeypatch.setattr(settings, "SMTP_USERNAME", "codesync.workspace@gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "test-app-password")
+    monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", "codesync.workspace@gmail.com")
+    monkeypatch.setattr(settings, "SMTP_USE_TLS", True)
+    monkeypatch.setattr("app.services.smtp_service.smtplib.SMTP", _MockSMTP)
 
     with TestClient(app) as client:
         tok_a, h_a, user_a = _mint_gmail_user(client, private_key, issuer, "ownera", "Owner Alpha")
@@ -165,7 +175,7 @@ def test_full_multiuser_invitation_workflow_with_email_rejection_and_yjs(monkeyp
         assert inv_b["owner_email"] == user_a["email"]
         assert inv_b["project_description"] == alpha_proj["description"]
         assert len(captured_emails) == 1
-        assert captured_emails[0]["json"]["email"] == user_b["email"]
+        assert captured_emails[0]["to"] == [user_b["email"]]
 
         raw_tok_b = _extract_token(inv_b["invite_url"])
         expected_hash_b = hashlib.sha256(raw_tok_b.encode("utf-8")).hexdigest()
@@ -201,7 +211,7 @@ def test_full_multiuser_invitation_workflow_with_email_rejection_and_yjs(monkeyp
         assert acc_b.json()["status"] == "accepted"
         assert acc_b.json()["responded_at"] is not None
         assert len(captured_emails) == 2
-        assert captured_emails[1]["json"]["to"] == [user_a["email"]]
+        assert captured_emails[1]["to"] == [user_a["email"]]
 
         # Scenario 3: User A invites User C (Editor) -> User D (wrong user) is blocked; User C rejects -> Owner in-app + email
         inv_c_res = client.post(
@@ -233,7 +243,7 @@ def test_full_multiuser_invitation_workflow_with_email_rejection_and_yjs(monkeyp
         assert rej_notif["description"] == f"Your invitation to {user_c['email']} for {alpha_proj['name']} was rejected."
         assert rej_notif["meta"]["response_email_dispatched"] is True
 
-        owner_rej_mail = captured_emails[-1]["json"]
+        owner_rej_mail = captured_emails[-1]
         assert owner_rej_mail["to"] == [user_a["email"]]
         assert f"Your invitation to {user_c['email']} for {alpha_proj['name']} was rejected." in owner_rej_mail["text"]
 
@@ -313,9 +323,10 @@ def test_full_multiuser_invitation_workflow_with_email_rejection_and_yjs(monkeyp
         assert client.post(f"/api/invitations/{inv_exp['id']}/accept", headers=h_d).status_code == 400
 
         # Scenario 8: Unconfigured email returns response_email_dispatched=False honestly without crashing reject
-        monkeypatch.setattr(settings, "SUPABASE_SERVICE_ROLE_KEY", "")
-        monkeypatch.setattr(settings, "RESEND_API_KEY", "")
         monkeypatch.setattr(settings, "SMTP_HOST", "")
+        monkeypatch.setattr(settings, "SMTP_USERNAME", "")
+        monkeypatch.setattr(settings, "SMTP_USER", "")
+        monkeypatch.setattr(settings, "SMTP_PASSWORD", "")
         inv_honest = client.post(
             f"/api/projects/{alpha_id}/invitations",
             headers=h_a,

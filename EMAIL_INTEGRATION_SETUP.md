@@ -214,3 +214,31 @@ npm test
 - **`redirect_uri_mismatch` from Google/Microsoft**: Verify exact scheme (`http` vs `https`), host (`127.0.0.1` vs `localhost`), port, and `/api/integrations/email/{provider}/callback` path match both `.env` and Cloud Console/Entra.
 - **Outlook personal `@outlook.com` / `@hotmail.com` sign-in error**: Confirm `MICROSOFT_TENANT_ID=common` and Entra app supports personal Microsoft accounts.
 - **Gmail `invalid_grant` or `Connection expired`**: Click **Refresh Token**; if access was revoked in Google Account Security, click **Disconnect** and **Connect Gmail** again.
+
+---
+
+## 15. Official System Email Delivery (Gmail SMTP STARTTLS)
+
+CodeSync uses the official Gmail sender (`CodeSync Team <codesync.workspace@gmail.com>`) over **SMTP STARTTLS (`smtp.gmail.com:587`)** inside FastAPI for workspace invitations, acceptance/rejection/cancellation notifications, and project collaboration alerts (never exposing the Gmail App Password to React).
+
+### Required Backend `.env` Variables
+```env
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USERNAME=codesync.workspace@gmail.com
+SMTP_PASSWORD=<16-character-google-app-password>
+SMTP_FROM_EMAIL=codesync.workspace@gmail.com
+SMTP_FROM_NAME=CodeSync Team
+SMTP_USE_TLS=true
+```
+
+### How to Create the Gmail App Password
+1. Sign in to `codesync.workspace@gmail.com` and enable **2-Step Verification** in Google Account Security.
+2. Open **Google Account → Security → App passwords**.
+3. Generate an App Password for **Mail / CodeSync**, and paste the 16-character password into `SMTP_PASSWORD` in `codesync/.env`.
+
+### Verification & Troubleshooting
+- Open **Settings → Integrations → Email Accounts** as a workspace owner/admin to view the **Official System Email (Gmail SMTP)** card (`GET /api/admin/email/status`) and run **Test SMTP & Send Email** (`POST /api/admin/email/test`).
+- **`535 Authentication failed`**: Ensure 2-Step Verification is enabled and `SMTP_PASSWORD` is a valid Gmail App Password (not your regular Google account password).
+- **Connection timeout on port 587**: Verify outbound TCP port `587` is allowed and `SMTP_USE_TLS=true`.
+

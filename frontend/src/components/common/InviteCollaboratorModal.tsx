@@ -141,7 +141,7 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
       open={open}
       onClose={onClose}
       title="Invite Collaborator"
-      subtitle="Invite a developer via Supabase Auth to collaborate in your CodeSync workspace."
+      subtitle="Invite a developer via CodeSync Gmail SMTP to collaborate in your workspace."
       maxWidthClass="max-w-[500px]"
     >
       {createdInv ? (
@@ -161,12 +161,10 @@ export const InviteCollaboratorModal: React.FC<InviteCollaboratorModalProps> = (
               <Mail size={16} />
               <span>
                 {deliveryStatus === 'sent' || deliveryStatus === 'delivered'
-                  ? 'Supabase Invitation Email Sent'
-                  : deliveryStatus === 'existing_user'
-                  ? 'Pending Invitation Created (Registered User)'
+                  ? 'Invitation Email Sent via Gmail SMTP'
                   : deliveryStatus === 'failed'
-                  ? 'Invitation Saved — Supabase Email Failed'
-                  : 'Invitation Created — Configure SUPABASE_SERVICE_ROLE_KEY'}
+                  ? 'Invitation Saved — SMTP Delivery Failed'
+                  : 'Invitation Created — Configure Gmail SMTP'}
               </span>
             </div>
             <p className="text-[12.5px] leading-relaxed">

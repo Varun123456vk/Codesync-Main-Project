@@ -582,3 +582,65 @@ export interface EmailMessageDetail extends EmailMessageSummary {
   html_body?: string | null;
   attachments: EmailAttachmentMetadata[];
 }
+
+export interface SmtpStatusResponse {
+  configured: boolean;
+  last_test_status: 'untested' | 'ok' | 'failed' | 'not_configured' | string;
+  last_test_at?: string | null;
+  last_error?: string | null;
+}
+
+export interface SmtpTestResponse {
+  ok: boolean;
+  message: string;
+  status: SmtpStatusResponse;
+}
+
+export interface RuntimeProbeInfo {
+  id: string;
+  display_name: string;
+  monaco_language: string;
+  execution_kind: 'interpreted' | 'compiled' | 'preview' | 'database' | 'shell' | string;
+  installed: boolean;
+  version?: string | null;
+  status_label: string;
+  install_hint: string;
+  extensions: string[];
+}
+
+export interface RuntimeStatusResponse {
+  docker_available: boolean;
+  message: string;
+  supported_languages: string[];
+  installed_languages?: string[];
+  runtimes?: RuntimeProbeInfo[];
+}
+
+export interface ProjectBuildInfo {
+  config_files: string[];
+  entry_points: {
+    path: string;
+    language: string;
+    monaco_language: string;
+    executable: boolean;
+    previewable: boolean;
+    installed: boolean;
+  }[];
+  profiles: { id: string; label: string; command: string }[];
+}
+
+export interface MultiLangExecuteResult {
+  run_id: string;
+  language: string;
+  entry_file: string;
+  command: string;
+  compile_command?: string | null;
+  status: 'completed' | 'failed' | 'compile_error' | 'timed_out' | 'stopped' | 'runtime_missing' | 'blocked' | string;
+  exit_code: number | null;
+  stdout: string;
+  stderr: string;
+  duration_ms: number;
+  phase: 'run' | 'compile' | 'validate' | string;
+  execution_mode: 'cloud' | 'local' | string;
+  diagnostics: DiagnosticItem[];
+}

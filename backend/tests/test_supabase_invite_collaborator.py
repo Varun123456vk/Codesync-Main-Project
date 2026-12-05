@@ -39,7 +39,12 @@ def _setup_jwks(monkeypatch):
     monkeypatch.setattr(settings, "SUPABASE_ISSUER", issuer)
     monkeypatch.setattr(settings, "SUPABASE_JWKS_URL", f"{issuer}/.well-known/jwks.json")
     monkeypatch.setattr(settings, "SUPABASE_AUDIENCE", "authenticated")
-    monkeypatch.setattr(settings, "SUPABASE_SERVICE_ROLE_KEY", "sb-service-role-secret-test")
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PORT", 587)
+    monkeypatch.setattr(settings, "SMTP_USERNAME", "codesync.workspace@gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "test-app-password")
+    monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", "codesync.workspace@gmail.com")
+    monkeypatch.setattr(settings, "SMTP_USE_TLS", True)
     monkeypatch.setattr(settings, "RATE_LIMIT_PER_MINUTE", 600)
     monkeypatch.setattr(settings, "RATE_LIMIT_INVITE_PER_MINUTE", 100)
 
@@ -77,40 +82,41 @@ def _mint_account(client: TestClient, private_key, issuer: str, prefix: str):
 
 def test_supabase_invite_collaborator_end_to_end_and_edge_cases(monkeypatch):
     private_key, issuer = _setup_jwks(monkeypatch)
-    supabase_invite_calls: list[dict] = []
+    smtp_invite_calls: list[dict] = []
     invite_behavior = {"mode": "ok"}
 
-    class _FakeResp:
-        def __init__(self, status_code: int, payload: dict):
-            self.status_code = status_code
-            self._payload = payload
-            self.content = json.dumps(payload).encode("utf-8")
-            self.text = json.dumps(payload)
-
-        def json(self):
-            return self._payload
-
-    class _MockSupabaseAdminClient:
-        def __init__(self, *args, **kwargs):
+    class _MockSMTP:
+        def __init__(self, host, port, timeout=None):
             pass
 
-        async def __aenter__(self):
+        def __enter__(self):
             return self
 
-        async def __aexit__(self, *args):
+        def __exit__(self, *args):
             return False
 
-        async def post(self, url, params=None, headers=None, json=None):
-            supabase_invite_calls.append({"url": url, "params": params, "headers": headers, "json": json})
-            if invite_behavior["mode"] == "network_error":
-                raise httpx.ConnectError("DNS lookup failed")
-            if invite_behavior["mode"] == "delivery_error":
-                return _FakeResp(500, {"msg": "Supabase SMTP rate limit exceeded"})
-            if invite_behavior["mode"] == "existing_user":
-                return _FakeResp(422, {"msg": "A user with this email address has already been registered"})
-            return _FakeResp(200, {"id": str(uuid.uuid4()), "email": (json or {}).get("email")})
+        def ehlo(self):
+            pass
 
-    monkeypatch.setattr("app.services.invitation_service.httpx.AsyncClient", _MockSupabaseAdminClient)
+        def starttls(self, context=None):
+            pass
+
+        def login(self, user, password):
+            pass
+
+        def send_message(self, msg):
+            smtp_invite_calls.append({"to": msg["To"], "subject": msg["Subject"]})
+            if invite_behavior["mode"] == "network_error":
+                raise OSError("DNS lookup failed")
+            if invite_behavior["mode"] == "delivery_error":
+                raise smtplib.SMTPException("SMTP rate limit exceeded")
+            return {}
+
+        def quit(self):
+            pass
+
+    import smtplib
+    monkeypatch.setattr("app.services.smtp_service.smtplib.SMTP", _MockSMTP)
 
     with TestClient(app) as client:
         _, h_a, user_a = _mint_account(client, private_key, issuer, "owner_a")
@@ -127,12 +133,9 @@ def test_supabase_invite_collaborator_end_to_end_and_edge_cases(monkeypatch):
         ws_inv_data = ws_inv.json()
         assert ws_inv_data["status"] == "pending"
         assert ws_inv_data["email_dispatched"] is True
-        assert ws_inv_data["email_provider"] == "supabase_auth"
-        assert ws_inv_data["invited_supabase_user_id"] is not None
-        assert len(supabase_invite_calls) == 1
-        assert supabase_invite_calls[0]["url"] == "https://sb-invite-e2e.supabase.co/auth/v1/invite"
-        assert supabase_invite_calls[0]["headers"]["apikey"] == "sb-service-role-secret-test"
-        assert "/auth/callback?redirect=" in supabase_invite_calls[0]["json"]["redirect_to"]
+        assert ws_inv_data["email_provider"] == "gmail_smtp"
+        assert len(smtp_invite_calls) == 1
+        assert smtp_invite_calls[0]["to"] == user_b["email"]
 
         # Duplicate pending workspace invitation rejected (409)
         dup_ws = client.post(
@@ -218,15 +221,13 @@ def test_supabase_invite_collaborator_end_to_end_and_edge_cases(monkeypatch):
         # Invalid token preview returns 404
         assert client.get("/api/invitations/preview?token=completely_invalid_token_xyz", headers=h_c).status_code == 404
 
-        # Existing registered user (GoTrue 422) -> status pending + existing_user delivery status
-        invite_behavior["mode"] = "existing_user"
+        # Pending invitation can be cancelled cleanly -> accept fails 400
         inv_existing = client.post(
             f"/api/projects/{proj_restricted['id']}/invitations",
             headers=h_a,
             json={"email": user_c["email"], "role": "editor", "project_id": proj_restricted["id"]},
         )
         assert inv_existing.status_code == 201
-        assert inv_existing.json()["email_delivery_status"] == "existing_user"
         assert inv_existing.json()["status"] == "pending"
 
         # Cancel pending invitation -> accept fails 400

@@ -6,6 +6,10 @@ from pathlib import Path
 from pydantic_settings import BaseSettings
 
 
+_BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+_PROJECT_ROOT = _BACKEND_DIR.parent
+
+
 class Settings(BaseSettings):
     """Application settings loaded from .env file."""
 
@@ -50,15 +54,18 @@ class Settings(BaseSettings):
     RATE_LIMIT_EXEC_PER_MINUTE: int = 60
     RATE_LIMIT_INVITE_PER_MINUTE: int = 30
 
-    # Optional Email delivery providers (Resend HTTPS API and/or SMTP)
+    # Official Gmail SMTP Delivery (FastAPI Backend Only)
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM_EMAIL: str = "codesync.workspace@gmail.com"
+    SMTP_FROM_NAME: str = "CodeSync Team"
+    SMTP_USE_TLS: bool = True
     RESEND_API_KEY: str = ""
     EMAIL_FROM: str = ""
     RESEND_WEBHOOK_SECRET: str = ""
-    SMTP_HOST: str = ""
-    SMTP_PORT: int = 587
-    SMTP_USER: str = ""
-    SMTP_PASSWORD: str = ""
-    SMTP_FROM_EMAIL: str = "noreply@codesync.io"
     ONLINE_PRESENCE_TTL_SECONDS: int = 90
 
     @property
@@ -80,6 +87,38 @@ class Settings(BaseSettings):
         return self.MICROSOFT_REDIRECT_URI or f"{self.effective_backend_url}/api/integrations/email/outlook/callback"
 
     @property
+    def effective_smtp_username(self) -> str:
+        return (self.SMTP_USERNAME or self.SMTP_USER or "").strip()
+
+    @property
+    def effective_smtp_from_email(self) -> str:
+        return (
+            self.SMTP_FROM_EMAIL
+            or self.effective_smtp_username
+            or "codesync.workspace@gmail.com"
+        ).strip()
+
+    def smtp_env_presence(self) -> dict[str, bool]:
+        """Return safe boolean presence flags for required SMTP settings (never exposes values)."""
+        return {
+            "SMTP_HOST": bool((self.SMTP_HOST or "").strip()),
+            "SMTP_PORT": bool(self.SMTP_PORT),
+            "SMTP_USERNAME": bool(self.effective_smtp_username),
+            "SMTP_PASSWORD": bool((self.SMTP_PASSWORD or "").strip()),
+            "SMTP_FROM_EMAIL": bool(self.effective_smtp_from_email),
+            "SMTP_USE_TLS": self.SMTP_USE_TLS is not None,
+        }
+
+    @property
+    def is_smtp_configured(self) -> bool:
+        return bool(
+            (self.SMTP_HOST or "").strip()
+            and self.effective_smtp_username
+            and (self.SMTP_PASSWORD or "").strip()
+            and self.effective_smtp_from_email
+        )
+
+    @property
     def effective_issuer(self) -> str:
         if self.SUPABASE_ISSUER:
             return self.SUPABASE_ISSUER.rstrip("/")
@@ -96,7 +135,10 @@ class Settings(BaseSettings):
         return ""
 
     model_config = {
-        "env_file": str(Path(__file__).resolve().parent.parent.parent.parent / ".env"),
+        "env_file": (
+            str(_PROJECT_ROOT / ".env"),
+            str(_BACKEND_DIR / ".env"),
+        ),
         "env_file_encoding": "utf-8",
         "extra": "ignore",
     }

@@ -54,7 +54,17 @@ import type {
   ProjectRun,
   RevisionEvent,
   RunStatus,
+  ProjectBuildInfo,
+  RuntimeProbeInfo,
 } from '../types';
+import { detectFileLanguage } from '../utils/languageDetect';
+import {
+  getLocalAgentToken,
+  localAgentApi,
+  type LocalRuntimeInfo,
+} from '../services/localAgent';
+import { ExecutionModeControls } from '../components/ide/ExecutionModeControls';
+import { WebPreviewPanel } from '../components/ide/WebPreviewPanel';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
 import {
   Avatar,
@@ -190,7 +200,19 @@ export const IdePage: React.FC = () => {
     column: 1,
   });
 
-  const [bottomTab, setBottomTab] = useState<'terminal' | 'output' | 'problems' | 'debug'>('terminal');
+  const [bottomTab, setBottomTab] = useState<'terminal' | 'output' | 'problems' | 'debug' | 'preview'>('terminal');
+  const [executionMode, setExecutionMode] = useState<'cloud' | 'local'>('cloud');
+  const [cloudRuntimes, setCloudRuntimes] = useState<RuntimeProbeInfo[]>([]);
+  const [dockerAvailable, setDockerAvailable] = useState(false);
+  const [buildInfo, setBuildInfo] = useState<ProjectBuildInfo | null>(null);
+  const [selectedEntryFile, setSelectedEntryFile] = useState<string>('');
+  const [localConnected, setLocalConnected] = useState(false);
+  const [localRuntimes, setLocalRuntimes] = useState<LocalRuntimeInfo[]>([]);
+  const [localWorkspace, setLocalWorkspace] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [previewHtmlPath, setPreviewHtmlPath] = useState<string | null>(null);
+  const [previewToken, setPreviewToken] = useState<string | null>(null);
+  const [previewNonce, setPreviewNonce] = useState(0);
   const [terminalEntries, setTerminalEntries] = useState<TerminalEntry[]>([
     {
       id: 'init-term',
@@ -1017,6 +1039,66 @@ export const IdePage: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const refreshRuntimeAndBuildInfo = async () => {
+    try {
+      const [st, bi, tok] = await Promise.all([
+        runsApi.runtimeStatus().catch(() => null),
+        runsApi.buildInfo(projectId).catch(() => null),
+        getAccessToken().catch(() => null),
+      ]);
+      if (st) {
+        dockerAvailableRef.current = st.docker_available;
+        setDockerAvailable(st.docker_available);
+        setCloudRuntimes(st.runtimes || []);
+      }
+      if (bi) {
+        setBuildInfo(bi);
+        if (!selectedEntryFile && bi.entry_points.length > 0) {
+          setSelectedEntryFile(bi.entry_points[0].path);
+        }
+      }
+      if (tok) setPreviewToken(tok);
+    } catch {
+      // ignore
+    }
+    if (getLocalAgentToken()) {
+      try {
+        const localRes = await localAgentApi.runtimes();
+        setLocalConnected(true);
+        setLocalRuntimes(localRes.runtimes || []);
+        setLocalWorkspace(localRes.workspace_root || null);
+        setLocalError(null);
+      } catch (err: any) {
+        setLocalConnected(false);
+        setLocalError(err?.message || 'Local Agent disconnected.');
+      }
+    }
+  };
+
+  useEffect(() => {
+    void refreshRuntimeAndBuildInfo();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, files.length]);
+
+  useEffect(() => {
+    if (activeFile) {
+      const d = detectFileLanguage(activeFile.path);
+      if (d.executable || d.previewable) {
+        setSelectedEntryFile(activeFile.path);
+      }
+    }
+  }, [activeFile?.id, activeFile?.path]);
+
+  const handlePairLocalAgent = async (code: string) => {
+    const res = await localAgentApi.pair(code);
+    setLocalConnected(true);
+    setLocalRuntimes(res.runtimes || []);
+    setLocalWorkspace(res.workspace_root || null);
+    setLocalError(null);
+    setToast('Paired with CodeSync Local Agent.');
+    setTimeout(() => setToast(null), 2800);
+  };
+
   useEffect(() => {
     return () => {
       runWsRef.current?.close();
@@ -1024,44 +1106,23 @@ export const IdePage: React.FC = () => {
     };
   }, []);
 
-  const inferRunLanguage = (path: string): { supported: boolean; lang: string; reason?: string } => {
-    const lower = path.toLowerCase();
-    if (
-      lower.endsWith('.md') ||
-      lower.endsWith('.mdx') ||
-      lower.endsWith('.markdown') ||
-      lower.endsWith('.txt') ||
-      lower.endsWith('.rst')
-    ) {
-      return {
-        supported: false,
-        lang: 'documentation',
-        reason: 'This file is documentation and cannot be executed.',
-      };
-    }
-    if (lower.endsWith('.py')) return { supported: true, lang: 'python' };
-    if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
-      return { supported: true, lang: 'nodejs' };
-    }
-    return {
-      supported: false,
-      lang: activeFile?.language || 'plaintext',
-      reason: `Cannot execute "${path}": select an executable Python (.py) or JavaScript (.js) file.`,
-    };
-  };
-
   const appendOutputRun = (record: OutputRunRecord) => {
     setOutputRuns((prev) => [record, ...prev.slice(0, 29)]);
   };
 
   const handleRunCode = async () => {
-    if (!activeFile) return;
+    const targetPath =
+      (activeFile && (detectFileLanguage(activeFile.path).executable || detectFileLanguage(activeFile.path).previewable)
+        ? activeFile.path
+        : selectedEntryFile) || activeFile?.path;
+    if (!targetPath) return;
 
-    if (activeFile.file_type === 'binary') {
-      const msg = `Cannot execute binary asset "${activeFile.path}".`;
+    const targetFile = files.find((f) => f.path === targetPath) || activeFile;
+    if (targetFile?.file_type === 'binary') {
+      const msg = `Cannot execute binary asset "${targetPath}".`;
       appendOutputRun({
         id: `${Date.now()}`,
-        command: activeFile.path,
+        command: targetPath,
         status: 'blocked',
         exitCode: null,
         timestamp: new Date().toLocaleTimeString(),
@@ -1075,12 +1136,12 @@ export const IdePage: React.FC = () => {
       return;
     }
 
-    const detected = inferRunLanguage(activeFile.path);
-    if (!detected.supported) {
+    const detected = detectFileLanguage(targetPath);
+    if (!detected.executable && !detected.previewable) {
       const msg = detected.reason || 'This file cannot be executed.';
       appendOutputRun({
         id: `${Date.now()}`,
-        command: activeFile.path,
+        command: targetPath,
         status: 'blocked',
         exitCode: null,
         timestamp: new Date().toLocaleTimeString(),
@@ -1095,107 +1156,89 @@ export const IdePage: React.FC = () => {
       return;
     }
 
-    if (dirtyFileIds.has(activeFile.id)) {
+    if (activeFile && dirtyFileIds.has(activeFile.id)) {
       await handleSaveFile();
     }
     runWsRef.current?.close();
     runWsRef.current = null;
 
-    await refreshDiagnosticsForFile(activeFile);
+    if (detected.previewable) {
+      const htmlFiles = files.filter(
+        (f) => f.file_type !== 'folder' && (f.path.toLowerCase().endsWith('.html') || f.path.toLowerCase().endsWith('.htm'))
+      );
+      const chosenHtml =
+        targetPath.toLowerCase().endsWith('.html') || targetPath.toLowerCase().endsWith('.htm')
+          ? targetPath
+          : htmlFiles.find((f) => f.path.toLowerCase() === 'index.html')?.path || htmlFiles[0]?.path || null;
+      const tok = await getAccessToken().catch(() => null);
+      if (tok) setPreviewToken(tok);
+      setPreviewHtmlPath(chosenHtml);
+      setPreviewNonce((n) => n + 1);
+      setBottomTab('preview');
+      setBottomCollapsed(false);
+      if (!chosenHtml) {
+        setToast('Open or create an index.html file to preview web/React assets.');
+        setTimeout(() => setToast(null), 3500);
+      }
+      return;
+    }
+
+    if (targetFile) {
+      await refreshDiagnosticsForFile(targetFile);
+    }
     setRunning(true);
     setBottomCollapsed(false);
     setBottomTab('output');
     const startedAt = new Date().toLocaleTimeString();
 
-    if (detected.lang === 'python') {
-      setRunStatus('running');
-      const runCmd = `python ${activeFile.path}`;
-      setTerminalEntries((prev) => [
-        ...prev,
-        { id: `${Date.now()}-c`, kind: 'cmd', text: `${terminalCwd} $ ${runCmd}` },
-      ]);
-      try {
-        const res = await debugApi.run(projectId, activeFile.id);
-        const statusVal = res.timed_out
-          ? 'timed_out'
-          : res.exit_code === 0
-          ? 'completed'
-          : 'failed';
-        setRunStatus(statusVal);
-        appendOutputRun({
-          id: `${Date.now()}`,
-          command: runCmd,
-          status: statusVal,
-          exitCode: res.exit_code,
-          timestamp: startedAt,
-          durationMs: res.execution_ms,
-          stdout: res.stdout || '',
-          stderr: res.stderr || '',
-        });
-        if (res.stdout) {
-          setTerminalEntries((prev) => [
-            ...prev,
-            { id: `${Date.now()}-o`, kind: 'stdout', text: res.stdout.trimEnd() },
-          ]);
-        }
-        if (res.stderr) {
-          setTerminalEntries((prev) => [
-            ...prev,
-            { id: `${Date.now()}-e`, kind: 'stderr', text: res.stderr.trimEnd() },
-          ]);
-        }
-        const parsedErrs = parseRuntimeDiagnostics(res.stderr || '', activeFile.path);
-        setRuntimeDiagnostics(parsedErrs);
-      } catch (err: any) {
-        const msg = err?.response?.data?.detail || 'Python execution failed.';
+    if (executionMode === 'local') {
+      if (!localConnected) {
+        const msg = 'Local Execution requires a paired CodeSync Local Agent. Click Runtimes -> Pair in the toolbar.';
         setRunStatus('failed');
         appendOutputRun({
           id: `${Date.now()}`,
-          command: runCmd,
+          command: `[local] ${targetPath}`,
           status: 'failed',
-          exitCode: -1,
+          exitCode: 1,
           timestamp: startedAt,
           stdout: '',
           stderr: msg,
         });
-        setRuntimeDiagnostics(parseRuntimeDiagnostics(msg, activeFile.path));
-      } finally {
+        setToast(msg);
+        setTimeout(() => setToast(null), 3600);
         setRunning(false);
+        return;
       }
-      return;
-    }
 
-    // Node.js execution: use Docker container runner when Docker is available,
-    // otherwise use isolated stripped-env Node subprocess in the project workspace.
-    if (dockerAvailableRef.current === null) {
-      try {
-        const st = await runsApi.runtimeStatus();
-        dockerAvailableRef.current = st.docker_available;
-      } catch {
-        dockerAvailableRef.current = false;
-      }
-    }
-
-    const nodeCmd = `node "${activeFile.path}"`;
-    if (!dockerAvailableRef.current) {
+      const localCmdMap: Record<string, string> = {
+        python: `python "${targetPath}"`,
+        javascript: `node "${targetPath}"`,
+        typescript: `tsx "${targetPath}"`,
+        java: `java "${targetPath}"`,
+        c: `gcc "${targetPath}"`,
+        cpp: `g++ "${targetPath}"`,
+        go: `go run "${targetPath}"`,
+        csharp: 'dotnet run',
+        php: `php "${targetPath}"`,
+        bash: `bash "${targetPath}"`,
+      };
+      const localCmd = localCmdMap[detected.language] || `${detected.language} "${targetPath}"`;
       setRunStatus('running');
       setTerminalEntries((prev) => [
         ...prev,
-        { id: `${Date.now()}-nc`, kind: 'cmd', text: `${terminalCwd} $ ${nodeCmd}` },
+        { id: `${Date.now()}-lc`, kind: 'cmd', text: `[local] $ ${localCmd}` },
       ]);
       try {
-        const res = await runsApi.execCommand(projectId, nodeCmd, undefined, 20);
-        const stVal = res.timed_out
-          ? 'timed_out'
-          : res.stopped
-          ? 'stopped'
-          : res.exit_code === 0
-          ? 'completed'
-          : 'failed';
+        const textFiles = files
+          .filter((f) => (f.file_type || 'text') === 'text')
+          .map((f) => ({ path: f.path, content: f.content || '' }));
+        await localAgentApi.syncFiles(textFiles);
+        const res = await localAgentApi.execute(localCmd, 20);
+        const stVal = res.timed_out ? 'timed_out' : res.exit_code === 0 ? 'completed' : 'failed';
         setRunStatus(stVal);
         appendOutputRun({
           id: `${Date.now()}`,
-          command: nodeCmd,
+          command: `[local] ${localCmd}`,
           status: stVal,
           exitCode: res.exit_code,
           timestamp: startedAt,
@@ -1204,24 +1247,18 @@ export const IdePage: React.FC = () => {
           stderr: res.stderr || '',
         });
         if (res.stdout) {
-          setTerminalEntries((prev) => [
-            ...prev,
-            { id: `${Date.now()}-no`, kind: 'stdout', text: res.stdout.trimEnd() },
-          ]);
+          setTerminalEntries((prev) => [...prev, { id: `${Date.now()}-lo`, kind: 'stdout', text: res.stdout.trimEnd() }]);
         }
         if (res.stderr) {
-          setTerminalEntries((prev) => [
-            ...prev,
-            { id: `${Date.now()}-ne`, kind: 'stderr', text: res.stderr.trimEnd() },
-          ]);
+          setTerminalEntries((prev) => [...prev, { id: `${Date.now()}-le`, kind: 'stderr', text: res.stderr.trimEnd() }]);
         }
-        setRuntimeDiagnostics(parseRuntimeDiagnostics(res.stderr || '', activeFile.path));
+        setRuntimeDiagnostics(parseRuntimeDiagnostics(res.stderr || '', targetPath));
       } catch (err: any) {
-        const msg = err?.response?.data?.detail || 'Node.js execution failed.';
+        const msg = err?.message || 'Local Agent execution failed.';
         setRunStatus('failed');
         appendOutputRun({
           id: `${Date.now()}`,
-          command: nodeCmd,
+          command: `[local] ${localCmd}`,
           status: 'failed',
           exitCode: -1,
           timestamp: startedAt,
@@ -1234,130 +1271,60 @@ export const IdePage: React.FC = () => {
       return;
     }
 
-    setRunStatus('queued');
-    setTerminalEntries((prev) => [
-      ...prev,
-      { id: `${Date.now()}-dc`, kind: 'cmd', text: `${terminalCwd} $ ${nodeCmd}` },
-    ]);
-
+    // Cloud Execution Mode -> isolated multi-language runner
+    setRunStatus('running');
     try {
-      const run = await runsApi.start(projectId, activeFile.path, 'nodejs', 10);
-      setActiveRun(run);
-      setRunStatus(run.status);
-
-      let accOut = '';
-      let accErr = '';
-      const token = await getAccessToken();
-      const ws = new WebSocket(
-        `${WS_BASE_URL}/ws/runs/${run.run_id}?token=${encodeURIComponent(token || '')}`
+      const res = await runsApi.execute(projectId, targetPath, 15);
+      const stVal: OutputRunRecord['status'] =
+        res.status === 'timed_out'
+          ? 'timed_out'
+          : res.status === 'stopped'
+          ? 'stopped'
+          : res.status === 'blocked'
+          ? 'blocked'
+          : res.exit_code === 0
+          ? 'completed'
+          : 'failed';
+      setRunStatus(stVal === 'blocked' ? 'failed' : stVal);
+      setTerminalEntries((prev) => [
+        ...prev,
+        { id: `${Date.now()}-cc`, kind: 'cmd', text: `${terminalCwd} $ ${res.command}` },
+      ]);
+      appendOutputRun({
+        id: res.run_id || `${Date.now()}`,
+        command: res.compile_command ? `${res.compile_command} && ${res.command}` : res.command,
+        status: stVal,
+        exitCode: res.exit_code,
+        timestamp: startedAt,
+        durationMs: res.duration_ms,
+        stdout: res.stdout || '',
+        stderr: res.stderr || '',
+        note: res.status === 'runtime_missing' ? 'Runtime not installed on Cloud host.' : undefined,
+      });
+      if (res.stdout) {
+        setTerminalEntries((prev) => [...prev, { id: `${Date.now()}-co`, kind: 'stdout', text: res.stdout.trimEnd() }]);
+      }
+      if (res.stderr) {
+        setTerminalEntries((prev) => [...prev, { id: `${Date.now()}-ce`, kind: 'stderr', text: res.stderr.trimEnd() }]);
+      }
+      setRuntimeDiagnostics(
+        res.diagnostics?.length ? res.diagnostics : parseRuntimeDiagnostics(res.stderr || '', targetPath)
       );
-      runWsRef.current = ws;
-
-      ws.onmessage = async (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.type === 'stdout' && msg.data) {
-            accOut += String(msg.data);
-          } else if (msg.type === 'stderr' && msg.data) {
-            accErr += String(msg.data);
-          } else if (msg.type === 'status') {
-            setRunStatus(msg.status);
-            if (
-              msg.status === 'failed' ||
-              msg.status === 'completed' ||
-              msg.status === 'stopped' ||
-              msg.status === 'timed_out'
-            ) {
-              setRunning(false);
-              if (msg.error) accErr += `${msg.error}\n`;
-              appendOutputRun({
-                id: `${Date.now()}`,
-                command: nodeCmd,
-                status: msg.status,
-                exitCode: typeof msg.exit_code === 'number' ? msg.exit_code : null,
-                timestamp: startedAt,
-                stdout: accOut,
-                stderr: accErr,
-              });
-              setRuntimeDiagnostics(parseRuntimeDiagnostics(accErr, activeFile.path));
-            }
-          } else if (msg.type === 'completed') {
-            const st = msg.exit_code === 0 ? 'completed' : 'failed';
-            setRunStatus(st);
-            setRunning(false);
-            appendOutputRun({
-              id: `${Date.now()}`,
-              command: nodeCmd,
-              status: st,
-              exitCode: msg.exit_code,
-              timestamp: startedAt,
-              stdout: accOut,
-              stderr: accErr,
-            });
-            setRuntimeDiagnostics(parseRuntimeDiagnostics(accErr, activeFile.path));
-          } else if (msg.type === 'timeout') {
-            setRunStatus('timed_out');
-            setRunning(false);
-            appendOutputRun({
-              id: `${Date.now()}`,
-              command: nodeCmd,
-              status: 'timed_out',
-              exitCode: -1,
-              timestamp: startedAt,
-              stdout: accOut,
-              stderr: accErr || String(msg.data || 'Execution timed out.'),
-            });
-          } else if (msg.type === 'stopped') {
-            setRunStatus('stopped');
-            setRunning(false);
-            appendOutputRun({
-              id: `${Date.now()}`,
-              command: nodeCmd,
-              status: 'stopped',
-              exitCode: -1,
-              timestamp: startedAt,
-              stdout: accOut,
-              stderr: accErr,
-              note: 'Execution stopped by user.',
-            });
-          }
-        } catch {
-          // ignore malformed messages
-        }
-      };
-
-      ws.onerror = async () => {
-        try {
-          const latest = await runsApi.get(run.run_id);
-          setRunStatus(latest.status);
-          appendOutputRun({
-            id: `${Date.now()}`,
-            command: nodeCmd,
-            status: latest.status === 'completed' ? 'completed' : 'failed',
-            exitCode: latest.exit_code ?? null,
-            timestamp: startedAt,
-            stdout: accOut,
-            stderr: accErr || latest.error_message || '',
-          });
-        } catch {
-          // ignore
-        } finally {
-          setRunning(false);
-        }
-      };
     } catch (err: any) {
-      const msg = err?.response?.data?.detail || 'Execution failed.';
+      const msg = err?.response?.data?.detail || 'Cloud execution failed.';
       setRunStatus('failed');
-      setRunning(false);
       appendOutputRun({
         id: `${Date.now()}`,
-        command: nodeCmd,
+        command: targetPath,
         status: 'failed',
         exitCode: -1,
         timestamp: startedAt,
         stdout: '',
         stderr: msg,
       });
+      setRuntimeDiagnostics(parseRuntimeDiagnostics(msg, targetPath));
+    } finally {
+      setRunning(false);
     }
   };
 
@@ -1376,9 +1343,36 @@ export const IdePage: React.FC = () => {
 
     setTerminalEntries((prev) => [
       ...prev.slice(-400),
-      { id: `${Date.now()}-cmd`, kind: 'cmd', text: `${terminalCwd} $ ${cmd}` },
+      { id: `${Date.now()}-cmd`, kind: 'cmd', text: `${executionMode === 'local' ? '[local]' : terminalCwd} $ ${cmd}` },
     ]);
     setTerminalRunning(true);
+
+    if (executionMode === 'local') {
+      try {
+        if (!localConnected) {
+          throw new Error('Local Agent is disconnected. Pair it via Runtimes -> Pair first.');
+        }
+        const res = await localAgentApi.execute(cmd, 30);
+        if (res.stdout) {
+          setTerminalEntries((prev) => [...prev.slice(-400), { id: `${Date.now()}-out`, kind: 'stdout', text: res.stdout.trimEnd() }]);
+        }
+        if (res.stderr) {
+          setTerminalEntries((prev) => [...prev.slice(-400), { id: `${Date.now()}-err`, kind: 'stderr', text: res.stderr.trimEnd() }]);
+        }
+        setTerminalEntries((prev) => [
+          ...prev.slice(-400),
+          { id: `${Date.now()}-exit`, kind: res.exit_code === 0 ? 'info' : 'error', text: `[local] exited with code ${res.exit_code}` },
+        ]);
+      } catch (err: any) {
+        setTerminalEntries((prev) => [
+          ...prev.slice(-400),
+          { id: `${Date.now()}-err`, kind: 'error', text: err?.message || 'Local command failed.' },
+        ]);
+      } finally {
+        setTerminalRunning(false);
+      }
+      return;
+    }
 
     const ws = terminalWsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1835,6 +1829,22 @@ export const IdePage: React.FC = () => {
             <span>Save</span>
           </SecondaryButton>
 
+          <ExecutionModeControls
+            mode={executionMode}
+            onModeChange={setExecutionMode}
+            cloudRuntimes={cloudRuntimes}
+            dockerAvailable={dockerAvailable}
+            localConnected={localConnected}
+            localRuntimes={localRuntimes}
+            localWorkspace={localWorkspace}
+            localError={localError}
+            onPairLocalAgent={handlePairLocalAgent}
+            onRefreshRuntimes={refreshRuntimeAndBuildInfo}
+            buildInfo={buildInfo}
+            selectedEntryFile={selectedEntryFile}
+            onSelectEntryFile={setSelectedEntryFile}
+          />
+
           <SecondaryButton
             type="button"
             onClick={handleRunCode}
@@ -2195,7 +2205,7 @@ export const IdePage: React.FC = () => {
                   initialContent={
                     draftContents[activeFile.id] ?? activeFile.content
                   }
-                  language={activeFile.language}
+                  language={detectFileLanguage(activeFile.path).monacoLanguage || activeFile.language}
                   userName={displayName}
                   themeMode={editorTheme}
                   readOnly={project?.user_role === 'viewer'}
@@ -2294,6 +2304,7 @@ export const IdePage: React.FC = () => {
                     label: `Problems (${syntaxDiagnostics.length + runtimeDiagnostics.length + cdpConsoleLogs.filter((l) => l.stream === 'error' || l.stream === 'stderr').length})`,
                   },
                   { id: 'debug' as const, label: 'Debug Console' },
+                  { id: 'preview' as const, label: 'Preview' },
                 ].map((t) => (
                   <button
                     key={t.id}
@@ -2477,6 +2488,17 @@ export const IdePage: React.FC = () => {
                     ))}
                   </div>
                 )
+              ) : bottomTab === 'preview' ? (
+                <WebPreviewPanel
+                  projectId={projectId}
+                  entryHtmlPath={previewHtmlPath}
+                  availableHtmlFiles={files
+                    .filter((f) => f.file_type !== 'folder' && (f.path.toLowerCase().endsWith('.html') || f.path.toLowerCase().endsWith('.htm')))
+                    .map((f) => f.path)}
+                  onSelectHtmlFile={(p) => setPreviewHtmlPath(p)}
+                  accessToken={previewToken}
+                  revisionNonce={previewNonce}
+                />
               ) : bottomTab === 'debug' ? (
                 cdpConsoleLogs.length > 0 ? (
                   cdpConsoleLogs.map((entry) => (

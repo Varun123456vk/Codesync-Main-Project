@@ -32,11 +32,16 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
+        path = scope.get("path", "")
+        is_preview = "/preview/" in path
+
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
                 existing_keys = {k.lower() for k, _ in headers}
                 for key, value in SECURITY_HEADERS:
+                    if is_preview and key == b"x-frame-options":
+                        continue
                     if key not in existing_keys:
                         headers.append((key, value))
                 message["headers"] = headers

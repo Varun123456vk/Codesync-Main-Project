@@ -76,7 +76,7 @@ describe('InviteCollaboratorModal', () => {
       expect(teamApi.createInvitation).toHaveBeenCalledWith('devb@gmail.com', 'viewer', null);
       expect(onSent).toHaveBeenCalled();
     });
-    expect(await screen.findByText(/Supabase Invitation Email Sent/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Invitation Email Sent via Gmail SMTP/i)).toBeInTheDocument();
   });
 
   it('surfaces duplicate invitation errors from backend cleanly', async () => {

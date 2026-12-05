@@ -23,6 +23,7 @@ from app.api.routes.debug import router as debug_router
 from app.api.routes.runs import router as runs_router, ws_router as runs_ws_router
 from app.api.routes.github import router as github_router
 from app.api.routes.notifications import router as notifications_router
+from app.api.routes.admin_email import router as admin_email_router
 from app.api.routes.ws import router as ws_router
 from app.integrations.email import email_integrations_router
 
@@ -39,6 +40,11 @@ async def lifespan(app: FastAPI):
         logger.info("Successfully connected to PostgreSQL database.")
     except Exception as e:
         logger.error(f"Failed to connect to database: {e}")
+    logger.info(
+        "SMTP env presence: %s | configured=%s",
+        settings.smtp_env_presence(),
+        settings.is_smtp_configured,
+    )
     yield
     await engine.dispose()
     logger.info("Database connection closed.")
@@ -116,6 +122,7 @@ app.include_router(debug_router, prefix="/api")
 app.include_router(runs_router, prefix="/api")
 app.include_router(github_router, prefix="/api")
 app.include_router(notifications_router, prefix="/api")
+app.include_router(admin_email_router, prefix="/api")
 app.include_router(email_integrations_router, prefix="/api")
 app.include_router(runs_ws_router)
 app.include_router(ws_router)

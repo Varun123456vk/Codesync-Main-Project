@@ -13,6 +13,7 @@ import { EmailComposer } from './EmailComposer';
 import { GmailIntegrationCard } from './GmailIntegrationCard';
 import { InboxView } from './InboxView';
 import { OutlookIntegrationCard } from './OutlookIntegrationCard';
+import { SmtpStatusCard } from './SmtpStatusCard';
 
 export const EmailIntegrationSettings: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -227,6 +228,8 @@ export const EmailIntegrationSettings: React.FC = () => {
         </div>
       ) : (
         <>
+          <SmtpStatusCard />
+
           <div
             className={`grid grid-cols-1 ${
               !outlookSkippedOnly || showSkippedOutlook ? 'lg:grid-cols-2' : ''

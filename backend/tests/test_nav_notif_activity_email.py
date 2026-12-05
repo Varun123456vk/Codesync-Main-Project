@@ -6,10 +6,10 @@ Phase 9 Integration Tests for:
 - Real User Settings / Preferences (`PATCH /auth/me`) & Online/Offline Presence
 """
 import json
+import smtplib
 import time
 import uuid
 
-import httpx
 import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 from starlette.testclient import TestClient
@@ -64,24 +64,48 @@ def test_settings_recent_notifications_ws_activity_and_presence(monkeypatch):
     private_key, issuer = _setup_jwks(monkeypatch)
     captured_emails: list[dict] = []
 
-    class _FakeResendClient:
-        def __init__(self, *args, **kwargs):
-            pass
+    class _FakeSmtp:
+        def __init__(self, host, port, timeout=None):
+            self.host = host
+            self.port = port
+            self.timeout = timeout
 
-        async def __aenter__(self):
+        def __enter__(self):
             return self
 
-        async def __aexit__(self, *args):
+        def __exit__(self, *args):
             return False
 
-        async def post(self, url, params=None, headers=None, json=None):
-            captured_emails.append({"url": url, "params": params, "headers": headers, "json": json})
-            if json and "failbounce" in str(json.get("email", "")):
-                return httpx.Response(500, text="Supabase invite delivery failed")
-            return httpx.Response(200, json={"id": str(uuid.uuid4()), "email": (json or {}).get("email")})
+        def ehlo(self):
+            return (250, b"ok")
 
-    monkeypatch.setattr(settings, "SUPABASE_SERVICE_ROLE_KEY", "sb_service_role_test")
-    monkeypatch.setattr(httpx, "AsyncClient", _FakeResendClient)
+        def starttls(self, context=None):
+            return (220, b"ready")
+
+        def login(self, username, password):
+            return (235, b"ok")
+
+        def send_message(self, msg):
+            if "failbounce" in str(msg["To"]):
+                raise smtplib.SMTPException("Simulated Gmail SMTP delivery failure")
+            captured_emails.append(
+                {
+                    "to": msg["To"],
+                    "subject": msg["Subject"],
+                    "from": msg["From"],
+                    "body": msg.as_string(),
+                }
+            )
+            return {}
+
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PORT", 587)
+    monkeypatch.setattr(settings, "SMTP_USERNAME", "codesync.workspace@gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "test-app-password")
+    monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", "codesync.workspace@gmail.com")
+    monkeypatch.setattr(settings, "SMTP_FROM_NAME", "CodeSync Team")
+    monkeypatch.setattr(settings, "SMTP_USE_TLS", True)
+    monkeypatch.setattr(smtplib, "SMTP", _FakeSmtp)
 
     with TestClient(app) as client:
         tok_a, h_a, user_a = _mint_user(client, private_key, issuer, "ownera", "Owner Alpha")
@@ -134,16 +158,17 @@ def test_settings_recent_notifications_ws_activity_and_presence(monkeypatch):
             inv_id = inv_data["id"]
             assert inv_data["email_dispatched"] is True
             assert inv_data["email_delivery_status"] == "sent"
-            assert inv_data["email_provider"] == "supabase_auth"
+            assert inv_data["email_provider"] == "gmail_smtp"
 
-            # Verify Supabase Admin inviteUserByEmail payload
+            # Verify Gmail SMTP invitation email payload
             assert len(captured_emails) == 1
             sent_call = captured_emails[0]
-            assert sent_call["url"].endswith("/auth/v1/invite")
-            assert sent_call["json"]["email"] == user_b["email"]
-            assert sent_call["json"]["data"]["inviter_name"] == "Owner Alpha Updated"
-            assert sent_call["json"]["data"]["assigned_role"] == "editor"
-            assert "/auth/callback?redirect=" in sent_call["json"]["redirect_to"]
+            assert sent_call["to"] == user_b["email"]
+            assert sent_call["subject"] == "You've been invited to collaborate on CodeSync"
+            assert "CodeSync Team <codesync.workspace@gmail.com>" in sent_call["from"]
+            assert "Owner Alpha Updated" in sent_call["body"]
+            assert "Editor" in sent_call["body"]
+            assert "/invitations/accept?token=" in sent_call["body"]
 
             # WebSocket received live notification immediately
             ws_msg = ws_notif_b.receive_json()
@@ -156,7 +181,7 @@ def test_settings_recent_notifications_ws_activity_and_presence(monkeypatch):
             a_entry = next(m for m in team_snap["members"] if m["user_id"] == user_a["id"])
             assert a_entry["status"] == "Online"
 
-        # Simulate failed Supabase invite dispatch -> delivery_status == "failed" with error details
+        # Simulate failed Gmail SMTP invite dispatch -> delivery_status == "failed" with error details
         fail_inv = client.post(
             f"/api/projects/{pid}/invitations",
             headers=h_a,
@@ -165,7 +190,7 @@ def test_settings_recent_notifications_ws_activity_and_presence(monkeypatch):
         assert fail_inv.status_code == 201
         assert fail_inv.json()["email_dispatched"] is False
         assert fail_inv.json()["email_delivery_status"] == "failed"
-        assert "500" in (fail_inv.json()["email_delivery_error"] or "")
+        assert "Simulated Gmail SMTP delivery failure" in (fail_inv.json()["email_delivery_error"] or "")
 
         # 4. Notifications list, authorization isolation, mark read, accept -> notifies Owner A
         b_notifs = client.get("/api/notifications", headers=h_b).json()

@@ -30,7 +30,7 @@ interface AuthContextValue {
   refreshUser: () => Promise<Session | null>;
 }
 
-const AuthContext = createContext<AuthContextValue | null>(null);
+export const AuthContext = createContext<AuthContextValue | null>(null);
 
 function buildFallbackProfile(sbUser: SupabaseUser): AppUser {
   const fullName =

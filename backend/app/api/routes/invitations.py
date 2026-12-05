@@ -31,7 +31,6 @@ from app.services.invitation_service import (
     hash_invitation_token,
     send_invitation_email,
     send_owner_response_email,
-    send_supabase_admin_invitation,
     serialize_invitation,
 )
 from app.services.workspace_events import (
@@ -564,19 +563,14 @@ async def resend_invitation(
     inv.expires_at = datetime.now(timezone.utc) + timedelta(days=7)
     inv.invited_by = current_user.id
     invite_url = build_invite_url(raw_token)
-    delivery, supabase_uid = await send_supabase_admin_invitation(
-        recipient_email=inv.invited_email,
-        invitation_id=inv.id,
-        workspace_id=getattr(inv, "workspace_id", None) or inv.invited_by,
-        project_id=inv.project_id,
-        project_name=inv.project.name if inv.project else "CodeSync Workspace",
-        inviter_name=current_user.name or current_user.username,
-        assigned_role=inv.assigned_role.value,
-        invite_url=invite_url,
-        raw_token=raw_token,
+    delivery = await send_invitation_email(
+        inv.invited_email,
+        inv.project.name if inv.project else "CodeSync Workspace",
+        current_user.name or current_user.username,
+        inv.assigned_role.value,
+        invite_url,
+        expires_at=inv.expires_at,
     )
-    if supabase_uid and not inv.invited_supabase_user_id:
-        inv.invited_supabase_user_id = supabase_uid
     apply_delivery_result(inv, delivery)
     await db.commit()
     inv = await _get_invitation_or_404(inv.id, db)

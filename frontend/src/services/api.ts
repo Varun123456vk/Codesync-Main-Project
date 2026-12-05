@@ -28,6 +28,8 @@ import type {
   ProjectRun,
   RevisionEvent,
   RunCodeResult,
+  SmtpStatusResponse,
+  SmtpTestResponse,
   TeamMemberAggregate,
   TerminalExecResponse,
   User,
@@ -344,11 +346,33 @@ export const debugApi = {
 export const runsApi = {
   runtimeStatus: async () =>
     (
-      await apiClient.get<{
-        docker_available: boolean;
-        message: string;
-        supported_languages: string[];
-      }>('/runs/runtime-status')
+      await apiClient.get<import('../types').RuntimeStatusResponse>('/runs/runtime-status')
+    ).data,
+  buildInfo: async (projectId: string) =>
+    (
+      await apiClient.get<import('../types').ProjectBuildInfo>(`/projects/${projectId}/build-info`)
+    ).data,
+  execute: async (
+    projectId: string,
+    entryFile: string,
+    timeoutSeconds = 10,
+    runId?: string
+  ) =>
+    (
+      await apiClient.post<import('../types').MultiLangExecuteResult>(
+        `/projects/${projectId}/execute`,
+        {
+          entry_file: entryFile,
+          timeout_seconds: timeoutSeconds,
+          run_id: runId,
+        }
+      )
+    ).data,
+  stopExecution: async (projectId: string, runId: string) =>
+    (
+      await apiClient.post<{ stopped: boolean; run_id: string }>(
+        `/projects/${projectId}/execute/${encodeURIComponent(runId)}/stop`
+      )
     ).data,
   start: async (
     projectId: string,
@@ -527,5 +551,16 @@ export const emailIntegrationsApi = {
           messageId
         )}`
       )
+    ).data,
+};
+
+export const adminEmailApi = {
+  status: async () =>
+    (await apiClient.get<SmtpStatusResponse>('/admin/email/status')).data,
+  test: async (recipientEmail?: string) =>
+    (
+      await apiClient.post<SmtpTestResponse>('/admin/email/test', {
+        recipient_email: recipientEmail || undefined,
+      })
     ).data,
 };

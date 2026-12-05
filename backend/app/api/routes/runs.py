@@ -2,10 +2,11 @@
 FastAPI REST and WebSocket endpoints for isolated Docker & workspace sandbox execution.
 """
 import asyncio
+import mimetypes
 from typing import List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +15,11 @@ from app.api.deps import get_current_user, verify_project_access
 from app.core.supabase_auth import provision_or_sync_user, verify_supabase_token
 from app.db.database import AsyncSessionLocal, get_db
 from app.execution.container_runner import container_runner
+from app.execution.project_builder import (
+    execute_project_program,
+    inspect_project_build,
+    stop_active_execution,
+)
 from app.execution.run_models import ProjectRun, RunResponse, RunStartRequest
 from app.execution.run_service import (
     get_run_status,
@@ -21,10 +27,12 @@ from app.execution.run_service import (
     start_project_run,
     stop_project_run,
 )
-from app.execution.sandbox_manager import is_docker_available
+from app.execution.runtime_registry import get_runtime_registry_snapshot
+from app.execution.sandbox_manager import is_docker_available, validate_safe_relative_path
 from app.execution.workspace_runner import workspace_terminal_manager
 from app.models.file import ProjectFile
 from app.models.user import MemberRole, User
+from app.services.project_storage import read_binary_asset
 
 router = APIRouter(tags=["Docker Execution Sandbox"])
 ws_router = APIRouter(tags=["Docker Execution WebSocket"])
@@ -32,13 +40,172 @@ ws_router = APIRouter(tags=["Docker Execution WebSocket"])
 
 @router.get("/runs/runtime-status")
 async def runtime_status(current_user: User = Depends(get_current_user)):
-    """Report Docker daemon availability and supported sandbox runtimes."""
+    """Report Docker daemon availability and real probed host language runtimes."""
     docker_ok, message = is_docker_available()
+    probed = get_runtime_registry_snapshot()
+    installed_langs = [r.id for r in probed if r.installed]
     return {
         "docker_available": docker_ok,
         "message": message,
-        "supported_languages": ["nodejs", "javascript"],
+        "supported_languages": installed_langs,
+        "installed_languages": installed_langs,
+        "runtimes": [
+            {
+                "id": r.id,
+                "display_name": r.display_name,
+                "monaco_language": r.monaco_language,
+                "execution_kind": r.execution_kind,
+                "installed": r.installed,
+                "version": r.version,
+                "status_label": r.status_label,
+                "install_hint": r.install_hint,
+                "extensions": r.extensions,
+            }
+            for r in probed
+        ],
     }
+
+
+class MultiLangExecuteRequest(BaseModel):
+    entry_file: str = Field(..., min_length=1, max_length=512)
+    timeout_seconds: int = Field(default=10, ge=1, le=30)
+    run_id: Optional[str] = None
+
+
+@router.get("/projects/{project_id}/build-info")
+async def get_project_build_info(
+    project_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Inspect project config files and discover candidate entry points + build profiles."""
+    await verify_project_access(project_id, current_user, db, MemberRole.VIEWER)
+    f_res = await db.execute(select(ProjectFile).where(ProjectFile.project_id == project_id))
+    files = f_res.scalars().all()
+    text_files = [(f.path, f.content) for f in files if (getattr(f, "file_type", "text") or "text") == "text"]
+    return inspect_project_build(text_files)
+
+
+@router.post("/projects/{project_id}/execute")
+async def execute_project_entry(
+    project_id: UUID,
+    req: MultiLangExecuteRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Execute a project entry point in an isolated per-user subprocess directory."""
+    await verify_project_access(project_id, current_user, db, MemberRole.EDITOR)
+    f_res = await db.execute(select(ProjectFile).where(ProjectFile.project_id == project_id))
+    files = f_res.scalars().all()
+    text_files = [(f.path, f.content) for f in files if (getattr(f, "file_type", "text") or "text") == "text"]
+    res = await execute_project_program(
+        project_id=str(project_id),
+        user_id=str(current_user.id),
+        files=text_files,
+        binary_files=[],
+        entry_file=req.entry_file,
+        timeout_seconds=req.timeout_seconds,
+        run_id=req.run_id,
+    )
+    return {
+        "run_id": res.run_id,
+        "language": res.language,
+        "entry_file": res.entry_file,
+        "command": res.command,
+        "compile_command": res.compile_command,
+        "status": res.status,
+        "exit_code": res.exit_code,
+        "stdout": res.stdout,
+        "stderr": res.stderr,
+        "duration_ms": res.duration_ms,
+        "phase": res.phase,
+        "execution_mode": res.execution_mode,
+        "diagnostics": [
+            {
+                "file_path": d.file_path,
+                "line": d.line,
+                "column": d.column,
+                "severity": d.severity,
+                "message": d.message,
+                "source": d.source,
+            }
+            for d in res.diagnostics
+        ],
+    }
+
+
+@router.post("/projects/{project_id}/execute/{run_id}/stop")
+async def stop_project_execution(
+    project_id: UUID,
+    run_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Terminate an active multi-language execution process tree."""
+    await verify_project_access(project_id, current_user, db, MemberRole.EDITOR)
+    stopped = stop_active_execution(run_id)
+    return {"stopped": stopped, "run_id": run_id}
+
+
+@router.get("/projects/{project_id}/preview/{file_path:path}")
+async def preview_project_asset(
+    project_id: UUID,
+    file_path: str,
+    request: Request,
+    token: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Serve HTML/CSS/JS and relative static assets for a project inside an isolated
+    Web Preview iframe. Authenticates via Bearer header, ?token= query, or scoped
+    HttpOnly preview cookie so relative links (<link>, <script>, <img>) resolve cleanly.
+    """
+    auth_header = request.headers.get("Authorization", "")
+    raw_token = (
+        auth_header[7:].strip()
+        if auth_header.startswith("Bearer ")
+        else (token or request.cookies.get("codesync_preview_token") or "").strip()
+    )
+    if not raw_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Preview authentication required.")
+
+    identity = await verify_supabase_token(raw_token)
+    user = await provision_or_sync_user(identity, db)
+    await verify_project_access(project_id, user, db, MemberRole.VIEWER)
+
+    clean_path = validate_safe_relative_path(file_path or "index.html")
+    f_res = await db.execute(
+        select(ProjectFile).where(ProjectFile.project_id == project_id, ProjectFile.path == clean_path)
+    )
+    pf = f_res.scalar_one_or_none()
+    if not pf or getattr(pf, "file_type", "text") == "folder":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Preview asset '{clean_path}' not found.")
+
+    guessed, _ = mimetypes.guess_type(clean_path)
+    media_type = pf.mime_type or guessed or "application/octet-stream"
+    if clean_path.lower().endswith((".js", ".mjs")):
+        media_type = "application/javascript; charset=utf-8"
+    elif clean_path.lower().endswith(".css"):
+        media_type = "text/css; charset=utf-8"
+    elif clean_path.lower().endswith((".html", ".htm")):
+        media_type = "text/html; charset=utf-8"
+
+    if getattr(pf, "file_type", "text") == "binary" and pf.storage_path:
+        content: bytes | str = read_binary_asset(pf.storage_path)
+    else:
+        content = pf.content or ""
+
+    resp = Response(content=content, media_type=media_type)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    if token and clean_path.lower().endswith((".html", ".htm")):
+        resp.set_cookie(
+            key="codesync_preview_token",
+            value=token,
+            path=f"/api/projects/{project_id}/preview/",
+            httponly=True,
+            samesite="lax",
+        )
+    return resp
 
 
 @router.post(
