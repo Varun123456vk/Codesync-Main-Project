@@ -564,3 +564,48 @@ export const adminEmailApi = {
       })
     ).data,
 };
+
+export const aiApi = {
+  status: async () =>
+    (await apiClient.get<import('../types').AiStatusResponse>('/ai/status')).data,
+  context: async (projectId: string) =>
+    (await apiClient.get<import('../types').AiContextResponse>(`/ai/context/${projectId}`)).data,
+  plan: async (projectId: string, prompt: string) =>
+    (await apiClient.post<{ stage: string; plan_markdown: string; usage: Record<string, number> }>(
+      '/ai/plan',
+      {
+        project_id: projectId,
+        prompt,
+      },
+      { timeout: 180000 }
+    )).data,
+  generate: async (payload: {
+    project_id: string;
+    prompt: string;
+    control_mode?: import('../types').AiControlMode;
+    target_mode?: import('../types').AiTargetMode;
+    include_plan?: boolean;
+    async_run?: boolean;
+  }) =>
+    (await apiClient.post<import('../types').AiTaskResponse>('/ai/generate', payload, { timeout: 180000 })).data,
+  continueTask: async (payload: {
+    project_id: string;
+    prompt: string;
+    control_mode?: import('../types').AiControlMode;
+    target_mode?: import('../types').AiTargetMode;
+    async_run?: boolean;
+  }) =>
+    (await apiClient.post<import('../types').AiTaskResponse>('/ai/continue', payload, { timeout: 180000 })).data,
+  stop: async (taskId: string) =>
+    (await apiClient.post<{ task_id: string; status: string }>('/ai/stop', { task_id: taskId })).data,
+  approveProposal: async (projectId: string, proposalId: string, decision: 'approve' | 'reject') =>
+    (await apiClient.post<Record<string, unknown>>('/ai/approve', {
+      project_id: projectId,
+      proposal_id: proposalId,
+      decision,
+    })).data,
+  getTask: async (taskId: string) =>
+    (await apiClient.get<import('../types').AiTaskResponse>(`/ai/tasks/${taskId}`)).data,
+  usage: async () =>
+    (await apiClient.get<import('../types').AiUsageResponse>('/ai/usage')).data,
+};

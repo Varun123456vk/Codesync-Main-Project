@@ -1,10 +1,8 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   CheckCircle2,
-  FolderGit2,
-  GitBranch,
   KeyRound,
   Lock,
   MailCheck,
@@ -14,6 +12,10 @@ import {
 } from 'lucide-react';
 import { CodeSyncLogo } from '../common/CodeSyncLogo';
 import { StatusBadge } from '../common/TerraUI';
+
+const GitHubIntegration3D = lazy(() =>
+  import('./3d/GitHubIntegration3D').then((m) => ({ default: m.GitHubIntegration3D }))
+);
 
 interface GitHubSecurityHowItWorksFooterProps {
   isAuthenticated: boolean;
@@ -60,34 +62,14 @@ export const GitHubSecurityHowItWorksFooter: React.FC<GitHubSecurityHowItWorksFo
             </div>
           </div>
 
-          <div className="lg:col-span-6 bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card) space-y-4">
-            <div className="flex items-center justify-between border-b border-[#E6DED1] pb-3">
-              <div className="flex items-center gap-2 font-semibold text-[#242821] text-[14px]">
-                <FolderGit2 size={16} className="text-[#4A7C59]" />
-                <span>Import GitHub Repository</span>
-              </div>
-              <span className="inline-flex items-center gap-1 text-[11.5px] font-mono-code px-2 py-0.5 rounded bg-[#FAF6F0] border border-[#E6DED1] text-[#4D5048]">
-                <GitBranch size={11} /> main
-              </span>
-            </div>
-
-            <div className="space-y-2 text-[12px]">
-              <div className="flex items-center justify-between text-[#4D5048]">
-                <span>Extracting repository archive &amp; indexing files...</span>
-                <span className="font-semibold text-[#4A7C59]">100%</span>
-              </div>
-              <div className="h-2 rounded-full bg-[#EFEAE0] overflow-hidden">
-                <div className="h-full w-full bg-[#4A7C59] rounded-full" />
-              </div>
-            </div>
-
-            <div className="rounded-[11px] bg-[#111714] border border-[#26332C] p-3.5 font-mono-code text-[11.5px] text-[#D4DFD8] space-y-1">
-              <div className="text-[#8CC9A2]">acme/fullstack-portal @ main (a94f2c1)</div>
-              <div className="pl-3">├── src/app.py</div>
-              <div className="pl-3">├── src/components/Dashboard.tsx</div>
-              <div className="pl-3">├── package.json</div>
-              <div className="pl-3 text-[#8FA195]">└── requirements.txt</div>
-            </div>
+          <div className="lg:col-span-6">
+            <Suspense
+              fallback={
+                <div className="h-[260px] rounded-[16px] border border-[#E6DED1] bg-white terra-skeleton" />
+              }
+            >
+              <GitHubIntegration3D />
+            </Suspense>
           </div>
         </div>
       </section>
@@ -214,10 +196,10 @@ export const GitHubSecurityHowItWorksFooter: React.FC<GitHubSecurityHowItWorksFo
           </p>
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3.5">
             <Link
-              to={isAuthenticated ? '/dashboard' : '/register'}
+              to={isAuthenticated ? '/dashboard' : '/login?redirect=%2Fdashboard'}
               className="inline-flex items-center gap-2 px-6 py-3 rounded-[11px] bg-[#4A7C59] hover:bg-[#3D684A] text-white text-[14px] font-medium transition-colors"
             >
-              <span>{isAuthenticated ? 'Go to Dashboard' : 'Start Building for Free'}</span>
+              <span>Start Building for Free</span>
               <ArrowRight size={15} />
             </Link>
             <button

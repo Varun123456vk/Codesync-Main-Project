@@ -6,6 +6,7 @@ import {
   persistRedirectForOAuth,
 } from '../utils/authRedirect';
 import {
+  ArrowLeft,
   ArrowRight,
   Bug,
   Check,
@@ -29,7 +30,9 @@ import { GitHubConnectModal } from '../components/github/GitHubConnectModal';
 import { ButtonLoader } from '../components/common/LoadingStates';
 import { Modal, PrimaryButton, SecondaryButton } from '../components/common/TerraUI';
 
-export const LoginPage: React.FC = () => {
+export const LoginPage: React.FC<{ openForgotByDefault?: boolean }> = ({
+  openForgotByDefault = false,
+}) => {
   const { signIn, signInWithGoogle, signInWithGitHub, authError } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -46,7 +49,7 @@ export const LoginPage: React.FC = () => {
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   // Forgot Password modal state
-  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(openForgotByDefault);
   const [resetEmail, setResetEmail] = useState('');
   const [resetBusy, setResetBusy] = useState(false);
   const [resetFeedback, setResetFeedback] = useState<{
@@ -165,12 +168,31 @@ export const LoginPage: React.FC = () => {
 
   return (
     <div className="min-h-screen flex flex-col justify-between bg-[#FAF6F0] text-[#242821]">
-      <div className="flex-1 flex items-center justify-center px-4 sm:px-8 py-8">
+      <header className="w-full max-w-[1160px] mx-auto px-4 sm:px-8 pt-6 flex items-center justify-between gap-4">
+        <Link
+          to="/"
+          aria-label="CodeSync Home"
+          className="focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4A7C59] rounded-lg"
+        >
+          <CodeSyncLogo size={34} />
+        </Link>
+        <Link
+          to="/"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] bg-white hover:bg-[#F0ECE4] border border-[#E6DED1] text-[13px] font-medium text-[#242821] transition-colors shadow-2xs"
+        >
+          <ArrowLeft size={14} />
+          <span>Back to Home</span>
+        </Link>
+      </header>
+
+      <div className="flex-1 flex items-center justify-center px-4 sm:px-8 py-6">
         <div className="w-full max-w-[1160px] grid grid-cols-1 lg:grid-cols-[1.08fr_0.92fr] gap-10 lg:gap-14 items-center">
           {/* Left Branding Section */}
           <div className="flex flex-col justify-between space-y-7">
             <div className="flex items-center justify-between gap-4 flex-wrap">
-              <CodeSyncLogo size={36} subtitle="MESH PROTOCOL" />
+              <Link to="/" aria-label="CodeSync Home" className="rounded-lg">
+                <CodeSyncLogo size={36} subtitle="MESH PROTOCOL" />
+              </Link>
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-[#E6DED1] text-[11.5px] font-medium text-[#4E5149] shadow-2xs">
                 <span className="w-2 h-2 rounded-full bg-[#4A7C59]" />
                 v1.0 Workspace Ready
@@ -244,7 +266,9 @@ export const LoginPage: React.FC = () => {
           <div className="flex flex-col items-center">
             <div className="w-full max-w-[430px] bg-white rounded-[18px] border border-[#E6DED1] p-7 sm:p-8 shadow-(--shadow-card)">
               <div className="mb-5">
-                <CodeSyncLogo size={36} showWordmark={false} />
+                <Link to="/" aria-label="CodeSync Home" className="inline-block rounded-lg">
+                  <CodeSyncLogo size={36} showWordmark={false} />
+                </Link>
               </div>
               <h2 className="font-serif-editorial text-[28px] font-semibold text-[#242821] leading-tight">
                 Welcome back

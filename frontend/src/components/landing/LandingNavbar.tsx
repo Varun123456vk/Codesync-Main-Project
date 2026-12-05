@@ -15,7 +15,7 @@ const NAV_ITEMS = [
   { id: 'security', label: 'Security' },
 ] as const;
 
-export const LandingNavbar: React.FC<LandingNavbarProps> = ({ isAuthenticated }) => {
+export const LandingNavbar: React.FC<LandingNavbarProps> = () => {
   const [activeId, setActiveId] = useState<string>('product');
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -88,42 +88,44 @@ export const LandingNavbar: React.FC<LandingNavbarProps> = ({ isAuthenticated })
         </nav>
 
         <div className="hidden md:flex items-center gap-2.5">
-          {isAuthenticated ? (
-            <Link
-              to="/dashboard"
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] bg-[#4A7C59] hover:bg-[#3D684A] text-white text-[13px] font-medium transition-colors shadow-xs"
-            >
-              <span>Open Dashboard</span>
-              <ArrowRight size={14} />
-            </Link>
-          ) : (
-            <>
-              <Link
-                to="/login"
-                className="px-3.5 py-2 rounded-[10px] text-[13px] font-medium text-[#242821] hover:bg-[#F0ECE4] transition-colors"
-              >
-                Sign In
-              </Link>
-              <Link
-                to="/register"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] bg-[#4A7C59] hover:bg-[#3D684A] text-white text-[13px] font-medium transition-colors shadow-xs"
-              >
-                <span>Get Started</span>
-                <ArrowRight size={14} />
-              </Link>
-            </>
-          )}
+          <Link
+            to="/login"
+            className="px-3.5 py-2 rounded-[10px] text-[13px] font-medium text-[#242821] hover:bg-[#F0ECE4] transition-colors"
+          >
+            Sign In
+          </Link>
+          <Link
+            to="/register"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] bg-[#4A7C59] hover:bg-[#3D684A] text-white text-[13px] font-medium transition-colors shadow-xs"
+          >
+            <span>Register</span>
+            <ArrowRight size={14} />
+          </Link>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setMobileOpen((v) => !v)}
-          aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
-          aria-expanded={mobileOpen}
-          className="md:hidden p-2 rounded-[10px] border border-[#E6DED1] bg-white text-[#242821] hover:bg-[#F0ECE4] cursor-pointer"
-        >
-          {mobileOpen ? <X size={18} /> : <Menu size={18} />}
-        </button>
+        <div className="flex md:hidden items-center gap-2">
+          <Link
+            to="/login"
+            className="px-2.5 py-1.5 rounded-[9px] border border-[#E6DED1] bg-white text-[12px] font-medium text-[#242821] hover:bg-[#F0ECE4]"
+          >
+            Sign In
+          </Link>
+          <Link
+            to="/register"
+            className="px-2.5 py-1.5 rounded-[9px] bg-[#4A7C59] text-[12px] font-medium text-white hover:bg-[#3D684A]"
+          >
+            Register
+          </Link>
+          <button
+            type="button"
+            onClick={() => setMobileOpen((v) => !v)}
+            aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-expanded={mobileOpen}
+            className="p-2 rounded-[10px] border border-[#E6DED1] bg-white text-[#242821] hover:bg-[#F0ECE4] cursor-pointer"
+          >
+            {mobileOpen ? <X size={18} /> : <Menu size={18} />}
+          </button>
+        </div>
       </div>
 
       {mobileOpen && (
@@ -148,32 +150,20 @@ export const LandingNavbar: React.FC<LandingNavbarProps> = ({ isAuthenticated })
             ))}
           </nav>
           <div className="pt-2 border-t border-[#E6DED1] flex flex-col gap-2">
-            {isAuthenticated ? (
-              <Link
-                to="/dashboard"
-                onClick={() => setMobileOpen(false)}
-                className="w-full text-center px-4 py-2.5 rounded-[10px] bg-[#4A7C59] text-white text-[13.5px] font-medium"
-              >
-                Open Dashboard
-              </Link>
-            ) : (
-              <>
-                <Link
-                  to="/login"
-                  onClick={() => setMobileOpen(false)}
-                  className="w-full text-center px-4 py-2.5 rounded-[10px] border border-[#E6DED1] bg-white text-[#242821] text-[13.5px] font-medium"
-                >
-                  Sign In
-                </Link>
-                <Link
-                  to="/register"
-                  onClick={() => setMobileOpen(false)}
-                  className="w-full text-center px-4 py-2.5 rounded-[10px] bg-[#4A7C59] text-white text-[13.5px] font-medium"
-                >
-                  Get Started
-                </Link>
-              </>
-            )}
+            <Link
+              to="/login"
+              onClick={() => setMobileOpen(false)}
+              className="w-full text-center px-4 py-2.5 rounded-[10px] border border-[#E6DED1] bg-white text-[#242821] text-[13.5px] font-medium"
+            >
+              Sign In
+            </Link>
+            <Link
+              to="/register"
+              onClick={() => setMobileOpen(false)}
+              className="w-full text-center px-4 py-2.5 rounded-[10px] bg-[#4A7C59] text-white text-[13.5px] font-medium"
+            >
+              Register
+            </Link>
           </div>
         </div>
       )}

@@ -1,10 +1,13 @@
 import React from 'react';
 import '@testing-library/jest-dom/vitest';
-import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { LandingPage } from '../pages/LandingPage';
+import { LoginPage } from '../pages/LoginPage';
+import { RegisterPage } from '../pages/RegisterPage';
 import { AuthContext } from '../context/AuthContext';
+import { LoadingProvider } from '../context/LoadingContext';
 
 type AuthVal = NonNullable<React.ComponentProps<typeof AuthContext.Provider>['value']>;
 
@@ -39,7 +42,11 @@ const mockAuth = (isAuthenticated: boolean): AuthVal => ({
 });
 
 describe('LandingPage', () => {
-  it('renders Terra navbar, hero IDE visual, and auth links for visitors', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('renders Terra navbar, hero IDE visual, and auth links for visitors', async () => {
     render(
       <AuthContext.Provider value={mockAuth(false)}>
         <MemoryRouter>
@@ -54,22 +61,27 @@ describe('LandingPage', () => {
     const signInLinks = screen.getAllByRole('link', { name: /Sign In/i });
     expect(signInLinks[0]).toHaveAttribute('href', '/login');
 
-    const getStartedLinks = screen.getAllByRole('link', { name: /Get Started/i });
-    expect(getStartedLinks[0]).toHaveAttribute('href', '/register');
+    const registerLinks = screen.getAllByRole('link', { name: /^Register$/i });
+    expect(registerLinks[0]).toHaveAttribute('href', '/register');
 
     const startBuilding = screen.getByRole('link', { name: /Start Building$/i });
-    expect(startBuilding).toHaveAttribute('href', '/register');
+    expect(startBuilding).toHaveAttribute('href', '/login?redirect=%2Fdashboard');
 
     // Interactive Cloud/Local hero toggle
     fireEvent.click(screen.getByRole('button', { name: /^Local$/i }));
     expect(screen.getByText(/CodeSync Local Agent Terminal/i)).toBeInTheDocument();
 
-    // Interactive Concurrent Debugging snapshot toggle
-    fireEvent.click(screen.getByRole('button', { name: /Restart With Latest Source/i }));
+    // Interactive Concurrent Debugging snapshot toggle (lazy-loaded 3D scene)
+    const restartBtn = await screen.findByRole(
+      'button',
+      { name: /Restart With Latest Source/i },
+      { timeout: 6000 }
+    );
+    fireEvent.click(restartBtn);
     expect(screen.getByText(/Debug Revision 25 \(Synced\)/i)).toBeInTheDocument();
-  });
+  }, 15000);
 
-  it('shows Open Dashboard for authenticated users without breaking auth', () => {
+  it('keeps Sign In and Register visible on the landing page even if a session exists', () => {
     render(
       <AuthContext.Provider value={mockAuth(true)}>
         <MemoryRouter>
@@ -78,7 +90,47 @@ describe('LandingPage', () => {
       </AuthContext.Provider>
     );
 
-    const dashLink = screen.getByRole('link', { name: /Open Dashboard/i });
-    expect(dashLink).toHaveAttribute('href', '/dashboard');
+    expect(screen.queryByRole('link', { name: /Open Dashboard/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Start Building$/i })).toHaveAttribute(
+      'href',
+      '/dashboard'
+    );
+    expect(screen.getAllByRole('link', { name: /Sign In/i })[0]).toHaveAttribute('href', '/login');
+    expect(screen.getAllByRole('link', { name: /^Register$/i })[0]).toHaveAttribute(
+      'href',
+      '/register'
+    );
+  });
+
+  it('provides Back to Home and CodeSync logo links to / on LoginPage and RegisterPage', () => {
+    render(
+      <AuthContext.Provider value={mockAuth(false)}>
+        <MemoryRouter initialEntries={['/login']}>
+          <LoadingProvider>
+            <LoginPage />
+          </LoadingProvider>
+        </MemoryRouter>
+      </AuthContext.Provider>
+    );
+
+    const loginBackHome = screen.getByRole('link', { name: /Back to Home/i });
+    expect(loginBackHome).toHaveAttribute('href', '/');
+    const loginLogoLinks = screen.getAllByRole('link', { name: /CodeSync Home/i });
+    expect(loginLogoLinks[0]).toHaveAttribute('href', '/');
+
+    cleanup();
+
+    render(
+      <AuthContext.Provider value={mockAuth(false)}>
+        <MemoryRouter initialEntries={['/register']}>
+          <LoadingProvider>
+            <RegisterPage />
+          </LoadingProvider>
+        </MemoryRouter>
+      </AuthContext.Provider>
+    );
+
+    const regBackHome = screen.getAllByRole('link', { name: /Back to Home/i });
+    expect(regBackHome[regBackHome.length - 1]).toHaveAttribute('href', '/');
   });
 });

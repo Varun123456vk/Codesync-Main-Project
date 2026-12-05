@@ -617,7 +617,6 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
           value={String(projects.length).padStart(2, '0')}
           sublabel={`${activeProjectsCount} active`}
           icon={<FolderCode size={17} />}
-          progressPercent={Math.min(100, projects.length * 15)}
         />
         <StatisticsCard
           label="ACTIVE PROJECTS"
@@ -628,34 +627,18 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
             </StatusBadge>
           }
           icon={<Radio size={17} />}
-          progressPercent={
-            projects.length
-              ? Math.round((activeProjectsCount / projects.length) * 100)
-              : 0
-          }
         />
         <StatisticsCard
           label="SHARED PROJECTS"
           value={String(sharedProjectsCount).padStart(2, '0')}
           sublabel="With team access"
           icon={<Share2 size={17} />}
-          progressPercent={
-            projects.length
-              ? Math.round((sharedProjectsCount / projects.length) * 100)
-              : 0
-          }
-          progressTone="amber"
         />
         <StatisticsCard
           label="COLLABORATORS"
           value={String(collaboratorCount).padStart(2, '0')}
           sublabel={`Online now: ${onlineCount}`}
           icon={<Users size={17} />}
-          footer={
-            collaboratorCount > 0 && projects[0]?.collaborators?.length ? (
-              <AvatarGroup items={projects[0].collaborators} max={4} />
-            ) : undefined
-          }
         />
         <StatisticsCard
           label="GITHUB REPOSITORIES"
@@ -666,7 +649,6 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
               : 'Not connected'
           }
           icon={<GitHubIcon size={17} />}
-          progressPercent={ghConnection.connected && ghRepos.length ? 100 : 0}
         />
           </>
         )}
@@ -935,7 +917,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
             <div
               className={
                 viewMode === 'grid'
-                  ? 'grid grid-cols-1 md:grid-cols-2 gap-4'
+                  ? 'grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-4'
                   : 'space-y-3'
               }
             >
@@ -1188,7 +1170,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
               </button>
             </div>
 
-            <div className="space-y-3.5" aria-busy={loading || undefined}>
+            <div className="space-y-2 border-l-2 border-[#E6DED1] pl-3 ml-1.5" aria-busy={loading || undefined}>
               {loading && activityEvents.length === 0 ? (
                 [1, 2, 3].map((n) => <SkeletonAvatar key={n} />)
               ) : activityEvents.length === 0 ? (
@@ -1196,7 +1178,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                   No team activity yet. Activity will appear here when members start collaborating.
                 </div>
               ) : (
-                activityEvents.map((item) => (
+                activityEvents.slice(0, 8).map((item) => (
                   <div
                     key={item.id}
                     onClick={() => {

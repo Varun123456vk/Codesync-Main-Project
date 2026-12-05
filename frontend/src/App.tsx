@@ -1,7 +1,9 @@
-import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import React, { useEffect } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { LoadingProvider } from './context/LoadingContext';
+import { PageTransitionProvider, usePageTransition } from './context/PageTransitionContext';
+import { RouteTransitionHandler } from './components/common/RouteTransitionHandler';
+import { GlobalPageLoader } from './components/common/GlobalPageLoader';
 import { LoginPage } from './pages/LoginPage';
 import { LandingPage } from './pages/LandingPage';
 import { RegisterPage } from './pages/RegisterPage';
@@ -14,21 +16,27 @@ import { DebugWorkspacePage } from './pages/DebugWorkspacePage';
 import { ChangesPage } from './pages/ChangesPage';
 import { InvitationAcceptPage } from './pages/InvitationAcceptPage';
 import { SettingsPage } from './pages/SettingsPage';
-import {
-  CODESYNC_LOADING_MESSAGES,
-  CodeSyncLoader,
-} from './components/common/CodeSyncLoader';
-import { getRedirectFromSearch } from './utils/authRedirect';
+import { CODESYNC_LOADING_MESSAGES } from './components/common/CodeSyncLoader';
+import { getRedirectFromSearch, sanitizeRedirectPath } from './utils/authRedirect';
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const { isAuthenticated, loading, passwordRecoveryMode } = useAuth();
+  const { setOverlaySuppressed } = usePageTransition();
+  const location = useLocation();
+
+  useEffect(() => {
+    setOverlaySuppressed(loading);
+    return () => setOverlaySuppressed(false);
+  }, [loading, setOverlaySuppressed]);
+
   if (loading) {
     return (
-      <CodeSyncLoader
-        fullscreen
+      <GlobalPageLoader
+        visible
         message={CODESYNC_LOADING_MESSAGES.auth}
+        subtitle="Synchronizing your development environment"
       />
     );
   }
@@ -36,7 +44,13 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({
     return <Navigate to="/reset-password" replace />;
   }
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
+    const rawTarget = `${location.pathname}${location.search}${location.hash}`;
+    const safeTarget = sanitizeRedirectPath(rawTarget);
+    const loginDest =
+      safeTarget && safeTarget !== '/login' && safeTarget !== '/register'
+        ? `/login?redirect=${encodeURIComponent(safeTarget)}`
+        : '/login';
+    return <Navigate to={loginDest} replace />;
   }
   return <>{children}</>;
 };
@@ -45,11 +59,19 @@ const PublicOnlyRoute: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const { isAuthenticated, loading } = useAuth();
+  const { setOverlaySuppressed } = usePageTransition();
+
+  useEffect(() => {
+    setOverlaySuppressed(loading);
+    return () => setOverlaySuppressed(false);
+  }, [loading, setOverlaySuppressed]);
+
   if (loading) {
     return (
-      <CodeSyncLoader
-        fullscreen
-        message={CODESYNC_LOADING_MESSAGES.startup}
+      <GlobalPageLoader
+        visible
+        message={CODESYNC_LOADING_MESSAGES.auth}
+        subtitle="Synchronizing your development environment"
       />
     );
   }
@@ -64,7 +86,8 @@ export function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <LoadingProvider>
+        <PageTransitionProvider>
+          <RouteTransitionHandler />
           <Routes>
           <Route path="/" element={<LandingPage />} />
           <Route
@@ -80,6 +103,14 @@ export function App() {
             element={
               <PublicOnlyRoute>
                 <RegisterPage />
+              </PublicOnlyRoute>
+            }
+          />
+          <Route
+            path="/forgot-password"
+            element={
+              <PublicOnlyRoute>
+                <LoginPage openForgotByDefault />
               </PublicOnlyRoute>
             }
           />
@@ -145,7 +176,7 @@ export function App() {
           />
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>
-        </LoadingProvider>
+        </PageTransitionProvider>
       </BrowserRouter>
     </AuthProvider>
   );

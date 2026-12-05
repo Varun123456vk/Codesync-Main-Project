@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, CheckCircle2, Eye, EyeOff, Lock } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CheckCircle2, Eye, EyeOff, Lock } from 'lucide-react';
 import { authService } from '../services/authService';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
 
@@ -42,8 +42,17 @@ export const ResetPasswordPage: React.FC = () => {
   return (
     <div className="min-h-screen flex items-center justify-center bg-[#FAF6F0] px-4 text-[#242821]">
       <div className="w-full max-w-[430px] bg-white rounded-[18px] border border-[#E6DED1] p-8 shadow-(--shadow-card)">
-        <div className="mb-5">
-          <CodeSyncLogo size={34} />
+        <div className="mb-5 flex items-center justify-between gap-3">
+          <Link to="/" aria-label="CodeSync home">
+            <CodeSyncLogo size={34} />
+          </Link>
+          <Link
+            to="/login"
+            className="inline-flex items-center gap-1 text-[12.5px] font-medium text-[#6F7169] hover:text-[#242821]"
+          >
+            <ArrowLeft size={13} />
+            <span>Back to Login</span>
+          </Link>
         </div>
         <h1 className="font-serif-editorial text-[26px] font-semibold text-[#242821]">
           Set a new password

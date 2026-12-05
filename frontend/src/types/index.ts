@@ -644,3 +644,86 @@ export interface MultiLangExecuteResult {
   execution_mode: 'cloud' | 'local' | string;
   diagnostics: DiagnosticItem[];
 }
+
+export type AiControlMode = 'autonomous' | 'interactive';
+export type AiTargetMode = 'cloud' | 'local';
+
+export interface AiStatusResponse {
+  configured: boolean;
+  model: string;
+  timeout_seconds: number;
+  control_modes: AiControlMode[];
+  target_modes: AiTargetMode[];
+}
+
+export interface AiProposal {
+  proposal_id: string;
+  action: 'create_file' | 'update_file' | 'delete_file' | string;
+  path: string;
+  summary: string;
+  status: 'pending' | 'approved' | 'rejected' | string;
+  content_preview?: string | null;
+}
+
+export interface AiContextResponse {
+  project_id: string;
+  stage: string;
+  requirements: string;
+  plan_markdown: string;
+  implemented_files: string[];
+  conversation: Array<{ role: 'user' | 'assistant' | string; content: string }>;
+  pending_proposals: AiProposal[];
+}
+
+export interface AiUsageResponse {
+  requests: number;
+  prompt_tokens: number;
+  candidates_tokens: number;
+  total_tokens: number;
+  model: string;
+}
+
+export interface AiAgentEvent {
+  type: string;
+  status?: string;
+  task_id?: string;
+  project_id?: string;
+  timestamp?: string;
+  text?: string;
+  tool?: string;
+  args?: Record<string, unknown>;
+  result?: Record<string, unknown>;
+  path?: string;
+  action?: string;
+  code?: string;
+  message?: string;
+  plan_markdown?: string;
+  summary?: string;
+  changed_files?: string[];
+  pending_proposals?: AiProposal[];
+  usage?: {
+    prompt_tokens: number;
+    candidates_tokens: number;
+    total_tokens: number;
+  };
+}
+
+export interface AiTaskResponse {
+  task_id: string;
+  project_id?: string;
+  status: 'queued' | 'running' | 'awaiting_approval' | 'completed' | 'failed' | 'cancelled' | string;
+  stage?: string;
+  summary?: string;
+  plan_markdown?: string;
+  changed_files?: string[];
+  implemented_files?: string[];
+  pending_proposals?: AiProposal[];
+  usage?: {
+    prompt_tokens: number;
+    candidates_tokens: number;
+    total_tokens: number;
+  };
+  events?: AiAgentEvent[];
+  result?: Record<string, unknown> | null;
+  error?: string | null;
+}

@@ -68,6 +68,12 @@ class Settings(BaseSettings):
     RESEND_WEBHOOK_SECRET: str = ""
     ONLINE_PRESENCE_TTL_SECONDS: int = 90
 
+    # Google Gemini API (FastAPI Backend Only)
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_TIMEOUT_SECONDS: int = 90
+    GEMINI_MAX_CONTEXT_CHARS: int = 120000
+
     @property
     def effective_frontend_url(self) -> str:
         return (self.FRONTEND_URL or self.FRONTEND_ORIGIN or "http://localhost:5173").rstrip("/")
@@ -117,6 +123,14 @@ class Settings(BaseSettings):
             and (self.SMTP_PASSWORD or "").strip()
             and self.effective_smtp_from_email
         )
+
+    @property
+    def is_gemini_configured(self) -> bool:
+        return bool((self.GEMINI_API_KEY or "").strip())
+
+    @property
+    def effective_gemini_model(self) -> str:
+        return (self.GEMINI_MODEL or "gemini-2.5-flash").strip()
 
     @property
     def effective_issuer(self) -> str:

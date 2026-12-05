@@ -114,7 +114,7 @@ export const SettingsPage: React.FC = () => {
 
   const handleSignOut = async () => {
     await logout();
-    navigate('/login');
+    navigate('/', { replace: true });
   };
 
   const displayName = fullName || user?.name || user?.username || 'Developer';

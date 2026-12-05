@@ -6,6 +6,7 @@ import {
   persistRedirectForOAuth,
 } from '../utils/authRedirect';
 import {
+  ArrowLeft,
   ArrowRight,
   Bug,
   CheckCircle2,
@@ -155,12 +156,32 @@ export const RegisterPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen w-full overflow-x-hidden flex items-center justify-center bg-[#FAF6F0] text-[#242821] px-4 sm:px-8 py-8 lg:py-10">
-      <div className="w-full max-w-[1160px] grid grid-cols-1 lg:grid-cols-[1.08fr_0.92fr] gap-10 lg:gap-12 items-center">
-        {/* Left Branding & Mesh Architecture Section */}
-        <div className="space-y-6">
-          <div>
-            <CodeSyncLogo size={36} subtitle="MESH PROTOCOL" />
+    <div className="min-h-screen w-full overflow-x-hidden flex flex-col bg-[#FAF6F0] text-[#242821]">
+      <header className="w-full max-w-[1160px] mx-auto px-4 sm:px-8 pt-6 flex items-center justify-between gap-4">
+        <Link
+          to="/"
+          aria-label="CodeSync Home"
+          className="focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4A7C59] rounded-lg"
+        >
+          <CodeSyncLogo size={34} />
+        </Link>
+        <Link
+          to="/"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] bg-white hover:bg-[#F0ECE4] border border-[#E6DED1] text-[13px] font-medium text-[#242821] transition-colors shadow-2xs"
+        >
+          <ArrowLeft size={14} />
+          <span>Back to Home</span>
+        </Link>
+      </header>
+
+      <div className="flex-1 flex items-center justify-center px-4 sm:px-8 py-6 lg:py-8">
+        <div className="w-full max-w-[1160px] grid grid-cols-1 lg:grid-cols-[1.08fr_0.92fr] gap-10 lg:gap-12 items-center">
+          {/* Left Branding & Mesh Architecture Section */}
+          <div className="space-y-6">
+            <div>
+              <Link to="/" aria-label="CodeSync Home" className="inline-block rounded-lg">
+                <CodeSyncLogo size={36} subtitle="MESH PROTOCOL" />
+              </Link>
             <p className="mt-1.5 text-[12px] text-[#6F7169] font-mono-code">
               CRDT Concurrency &amp; Synchronized Debugging
             </p>
@@ -520,6 +541,7 @@ export const RegisterPage: React.FC = () => {
             </p>
           </div>
         </div>
+      </div>
 
       <GitHubConnectModal
         open={githubModalOpen}

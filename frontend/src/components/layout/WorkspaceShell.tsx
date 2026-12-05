@@ -11,6 +11,8 @@ import {
   Mail,
   Menu,
   MoreVertical,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
   Settings,
   Share2,
@@ -64,6 +66,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
 
@@ -352,16 +355,28 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const handleLogout = async () => {
     await logout();
-    navigate('/login');
+    navigate('/', { replace: true });
   };
 
-  const sidebarContent = (
-    <div className="flex flex-col h-full justify-between px-3.5 py-4">
+  const sidebarContent = (isCollapsedRail = false) => (
+    <div className={`flex flex-col h-full justify-between py-4 ${isCollapsedRail ? 'px-2' : 'px-3.5'}`}>
       <div>
-        <div className="px-1.5 mb-6">
-          <Link to="/dashboard" className="no-underline">
-            <CodeSyncLogo size={34} subtitle="DEVELOPER WORKSPACE" />
+        <div className={`mb-5 flex items-center ${isCollapsedRail ? 'justify-center' : 'justify-between px-1.5'}`}>
+          <Link to="/" title="CodeSync Home" className="no-underline">
+            <CodeSyncLogo
+              size={32}
+              showWordmark={!isCollapsedRail}
+              subtitle={isCollapsedRail ? undefined : 'DEVELOPER WORKSPACE'}
+            />
           </Link>
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((v) => !v)}
+            title={isCollapsedRail ? 'Expand Sidebar' : 'Collapse Sidebar'}
+            className="hidden lg:inline-flex p-1.5 rounded-[8px] text-[#6F7169] hover:bg-[#EAE3D6] hover:text-[#242821] cursor-pointer"
+          >
+            {isCollapsedRail ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+          </button>
         </div>
         <nav aria-label="Workspace navigation" className="space-y-1">
           {navItems.map((item) => {
@@ -370,19 +385,22 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               <button
                 key={item.key}
                 type="button"
+                title={isCollapsedRail ? item.label : undefined}
                 aria-current={isActive ? 'page' : undefined}
                 disabled={isNavigating && !isActive}
                 onClick={() => handleNavClick(item.key)}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[10px] text-[13.5px] font-medium terra-pressable cursor-pointer disabled:opacity-70 ${
+                className={`w-full flex items-center ${
+                  isCollapsedRail ? 'justify-center px-2 py-2.5' : 'gap-3 px-3 py-2.5'
+                } rounded-[10px] text-[13.5px] font-medium terra-pressable cursor-pointer disabled:opacity-70 ${
                   isActive
-                    ? 'bg-[#73A382] text-white shadow-xs'
+                    ? 'bg-[#4A7C59] text-white shadow-xs'
                     : 'text-[#4E5149] hover:bg-[#EAE3D6] hover:text-[#242821]'
                 }`}
               >
-                <span className={isActive ? 'text-white' : 'text-[#6F7169]'}>
+                <span className={`shrink-0 ${isActive ? 'text-white' : 'text-[#6F7169]'}`}>
                   {item.icon}
                 </span>
-                <span>{item.label}</span>
+                {!isCollapsedRail && <span className="truncate">{item.label}</span>}
               </button>
             );
           })}
@@ -391,21 +409,28 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
       <div className="relative pt-4">
         <div
-          className="flex items-center justify-between gap-2 p-2.5 rounded-[12px] bg-[#EFEAE0] border border-[#E6DED1] cursor-pointer hover:bg-[#E8E1D4] transition-colors"
+          title={isCollapsedRail ? `${displayName} (${displayEmail})` : undefined}
+          className={`flex items-center ${
+            isCollapsedRail ? 'justify-center p-2' : 'justify-between gap-2 p-2.5'
+          } rounded-[12px] bg-[#EFEAE0] border border-[#E6DED1] cursor-pointer hover:bg-[#E8E1D4] transition-colors`}
           onClick={() => setUserMenuOpen((v) => !v)}
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <Avatar name={displayName} size="sm" status="Online" />
-            <div className="min-w-0">
-              <div className="text-[12.5px] font-semibold text-[#242821] truncate">
-                {displayName}
+            {!isCollapsedRail && (
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-semibold text-[#242821] truncate">
+                  {displayName}
+                </div>
+                <div className="text-[11px] text-[#6F7169] truncate">
+                  {displayEmail}
+                </div>
               </div>
-              <div className="text-[11px] text-[#6F7169] truncate">
-                {displayEmail}
-              </div>
-            </div>
+            )}
           </div>
-          <MoreVertical size={14} className="text-[#6F7169] shrink-0" />
+          {!isCollapsedRail && (
+            <MoreVertical size={14} className="text-[#6F7169] shrink-0" />
+          )}
         </div>
 
         {userMenuOpen && (
@@ -436,8 +461,12 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   return (
     <div className="min-h-screen flex bg-[#FAF6F0] text-[#242821]">
       {/* Desktop Left Sidebar */}
-      <aside className="hidden lg:block w-[224px] shrink-0 bg-[#F5F1EA] border-r border-[#E6DED1] sticky top-0 h-screen">
-        {sidebarContent}
+      <aside
+        className={`hidden lg:block shrink-0 bg-[#F5F1EA] border-r border-[#E6DED1] sticky top-0 h-screen transition-[width] duration-200 ${
+          sidebarCollapsed ? 'w-[68px]' : 'w-[224px]'
+        }`}
+      >
+        {sidebarContent(sidebarCollapsed)}
       </aside>
 
       {/* Mobile Drawer */}
@@ -456,7 +485,7 @@ export const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             >
               <X size={16} />
             </button>
-            {sidebarContent}
+            {sidebarContent(false)}
           </aside>
         </div>
       )}

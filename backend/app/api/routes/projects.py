@@ -4,7 +4,7 @@ Project, Membership, and Workspace Team API routes.
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_, func
 from sqlalchemy.orm import selectinload
@@ -43,6 +43,7 @@ from app.schemas.project import (
     ProjectMemberAdd,
     ProjectMemberUpdate,
     ProjectMemberResponse,
+    ActivityEventResponse,
     InvitationCreate,
     InvitationResponse,
 )
@@ -291,6 +292,62 @@ async def create_project(
     return await _serialize_project(project, db, current_user.id)
 
 
+@router.get("/{project_id}/presence")
+async def get_project_presence(
+    project_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return real-time online collaborator presence for an authorized project member."""
+    await verify_project_access(project_id, current_user, db, MemberRole.VIEWER)
+    pid = str(project_id)
+    collaborators = list(collab_manager.project_presence.get(pid, {}).values())
+    return {
+        "project_id": pid,
+        "online_count": len(collaborators),
+        "collaborators": collaborators,
+    }
+
+
+@router.get("/{project_id}/activity", response_model=List[ActivityEventResponse])
+async def get_project_activity(
+    project_id: UUID,
+    limit: int = Query(default=40, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return persistent collaboration activity timeline for an authorized project member."""
+    await verify_project_access(project_id, current_user, db, MemberRole.VIEWER)
+    res = await db.execute(
+        select(ActivityEvent)
+        .options(
+            selectinload(ActivityEvent.actor),
+            selectinload(ActivityEvent.target_user),
+            selectinload(ActivityEvent.project),
+        )
+        .where(ActivityEvent.project_id == project_id)
+        .order_by(ActivityEvent.created_at.desc())
+        .limit(limit)
+    )
+    events = res.scalars().all()
+    return [
+        ActivityEventResponse(
+            id=ev.id,
+            actor_user_id=ev.actor_user_id,
+            actor_name=(ev.actor.name or ev.actor.username) if ev.actor else "System",
+            project_id=ev.project_id,
+            project_name=ev.project.name if ev.project else "Project",
+            event_type=ev.event_type,
+            target_user_id=ev.target_user_id,
+            target_user_name=(ev.target_user.name or ev.target_user.username) if ev.target_user else None,
+            description=ev.description,
+            meta=ev.meta or {},
+            created_at=ev.created_at,
+        )
+        for ev in events
+    ]
+
+
 @router.post("/{project_id}/open")
 async def record_project_open(
     project_id: UUID,
@@ -369,6 +426,62 @@ async def update_project(
     await db.commit()
     await db.refresh(project)
     return await _serialize_project(project, db, current_user.id)
+
+
+@router.get("/{project_id}/presence")
+async def get_project_presence(
+    project_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return real-time online collaborator presence for an authorized project member."""
+    await verify_project_access(project_id, current_user, db, MemberRole.VIEWER)
+    pid = str(project_id)
+    collaborators = list(collab_manager.project_presence.get(pid, {}).values())
+    return {
+        "project_id": pid,
+        "online_count": len(collaborators),
+        "collaborators": collaborators,
+    }
+
+
+@router.get("/{project_id}/activity", response_model=List[ActivityEventResponse])
+async def get_project_activity(
+    project_id: UUID,
+    limit: int = Query(default=40, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return persistent collaboration activity timeline for an authorized project member."""
+    await verify_project_access(project_id, current_user, db, MemberRole.VIEWER)
+    res = await db.execute(
+        select(ActivityEvent)
+        .options(
+            selectinload(ActivityEvent.actor),
+            selectinload(ActivityEvent.target_user),
+            selectinload(ActivityEvent.project),
+        )
+        .where(ActivityEvent.project_id == project_id)
+        .order_by(ActivityEvent.created_at.desc())
+        .limit(limit)
+    )
+    events = res.scalars().all()
+    return [
+        ActivityEventResponse(
+            id=ev.id,
+            actor_user_id=ev.actor_user_id,
+            actor_name=(ev.actor.name or ev.actor.username) if ev.actor else "System",
+            project_id=ev.project_id,
+            project_name=ev.project.name if ev.project else "Project",
+            event_type=ev.event_type,
+            target_user_id=ev.target_user_id,
+            target_user_name=(ev.target_user.name or ev.target_user.username) if ev.target_user else None,
+            description=ev.description,
+            meta=ev.meta or {},
+            created_at=ev.created_at,
+        )
+        for ev in events
+    ]
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -795,3 +908,59 @@ async def transfer_project_ownership(
     )
     await db.refresh(project)
     return await _serialize_project(project, db, current_user.id)
+
+
+@router.get("/{project_id}/presence")
+async def get_project_presence(
+    project_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return real-time online collaborator presence for an authorized project member."""
+    await verify_project_access(project_id, current_user, db, MemberRole.VIEWER)
+    pid = str(project_id)
+    collaborators = list(collab_manager.project_presence.get(pid, {}).values())
+    return {
+        "project_id": pid,
+        "online_count": len(collaborators),
+        "collaborators": collaborators,
+    }
+
+
+@router.get("/{project_id}/activity", response_model=List[ActivityEventResponse])
+async def get_project_activity(
+    project_id: UUID,
+    limit: int = Query(default=40, ge=1, le=200),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return persistent collaboration activity timeline for an authorized project member."""
+    await verify_project_access(project_id, current_user, db, MemberRole.VIEWER)
+    res = await db.execute(
+        select(ActivityEvent)
+        .options(
+            selectinload(ActivityEvent.actor),
+            selectinload(ActivityEvent.target_user),
+            selectinload(ActivityEvent.project),
+        )
+        .where(ActivityEvent.project_id == project_id)
+        .order_by(ActivityEvent.created_at.desc())
+        .limit(limit)
+    )
+    events = res.scalars().all()
+    return [
+        ActivityEventResponse(
+            id=ev.id,
+            actor_user_id=ev.actor_user_id,
+            actor_name=(ev.actor.name or ev.actor.username) if ev.actor else "System",
+            project_id=ev.project_id,
+            project_name=ev.project.name if ev.project else "Project",
+            event_type=ev.event_type,
+            target_user_id=ev.target_user_id,
+            target_user_name=(ev.target_user.name or ev.target_user.username) if ev.target_user else None,
+            description=ev.description,
+            meta=ev.meta or {},
+            created_at=ev.created_at,
+        )
+        for ev in events
+    ]

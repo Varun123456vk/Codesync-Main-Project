@@ -15,12 +15,16 @@ import {
   Maximize2,
   Minimize2,
   Moon,
+  MoreHorizontal,
+  PanelLeft,
   PanelRight,
   Pause,
   Play,
   RefreshCw,
   Save,
+  Settings,
   Share2,
+  Sparkles,
   Square,
   Sun,
   Terminal as TerminalIcon,
@@ -41,6 +45,7 @@ import {
   runsApi,
 } from '../services/api';
 import { InviteCollaboratorModal } from '../components/common/InviteCollaboratorModal';
+import { AiAgentPanel } from '../components/ide/AiAgentPanel';
 import type {
   CdpCallFrame,
   CdpDebugConsoleEntry,
@@ -68,7 +73,6 @@ import { WebPreviewPanel } from '../components/ide/WebPreviewPanel';
 import { CodeSyncLogo } from '../components/common/CodeSyncLogo';
 import {
   Avatar,
-  AvatarGroup,
   Modal,
   PrimaryButton,
   SecondaryButton,
@@ -83,7 +87,6 @@ import {
   CODESYNC_LOADING_MESSAGES,
   CodeSyncLoader,
 } from '../components/common/CodeSyncLoader';
-import { CodeSyncInlineLoader } from '../components/common/CodeSyncInlineLoader';
 import { ProjectExplorer } from '../components/ide/ProjectExplorer';
 import { CollaborativeCodeEditor } from '../components/ide/CollaborativeCodeEditor';
 import { VariablesPanel } from '../components/ide/VariablesPanel';
@@ -237,9 +240,13 @@ export const IdePage: React.FC = () => {
     column?: number;
     nonce: number;
   } | null>(null);
-  const [bottomPanelHeight, setBottomPanelHeight] = useState<number>(210);
+  const [bottomPanelHeight, setBottomPanelHeight] = useState<number>(172);
   const [bottomCollapsed, setBottomCollapsed] = useState(false);
   const [bottomExpanded, setBottomExpanded] = useState(false);
+  const [explorerCollapsed, setExplorerCollapsed] = useState(false);
+  const [explorerWidth, setExplorerWidth] = useState<number>(228);
+  const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
+  const [rightPanelWidth, setRightPanelWidth] = useState<number>(276);
   const [refreshingExplorer, setRefreshingExplorer] = useState(false);
   const [binaryPreviewUrl, setBinaryPreviewUrl] = useState<string | null>(null);
   const [debugEvalInput, setDebugEvalInput] = useState('');
@@ -273,7 +280,8 @@ export const IdePage: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
 
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [rightTab, setRightTab] = useState<'collaborators' | 'debugger'>('collaborators');
+  const [rightTab, setRightTab] = useState<'collaborators' | 'ai'>('collaborators');
+  const [headerOverflowOpen, setHeaderOverflowOpen] = useState(false);
   const [breakpointsByFile, setBreakpointsByFile] = useState<Record<string, number[]>>({});
   const [cdpSession, setCdpSession] = useState<CdpDebugSessionState>({
     active: false,
@@ -511,8 +519,8 @@ export const IdePage: React.FC = () => {
                 window.clearTimeout(debugStartTimerRef.current);
                 debugStartTimerRef.current = null;
               }
-              setRightTab('debugger');
               setBottomTab('debug');
+              setBottomCollapsed(false);
             }
             if (msg.current_file) {
               const match = filesRef.current.find((f) => f.path === msg.current_file);
@@ -593,7 +601,8 @@ export const IdePage: React.FC = () => {
               current_file: msg.current_file ?? prev.current_file,
               current_line: msg.current_line ?? prev.current_line,
             }));
-            setRightTab('debugger');
+            setBottomTab('debug');
+            setBottomCollapsed(false);
             if (msg.current_file) {
               const match = filesRef.current.find((f) => f.path === msg.current_file);
               if (match) {
@@ -1492,7 +1501,7 @@ export const IdePage: React.FC = () => {
     }
     setCdpConsoleLogs([]);
     setBottomTab('debug');
-    setRightTab('debugger');
+    setBottomCollapsed(false);
 
     const bpList: Array<{ file_path: string; line: number }> = [];
     for (const [fp, lines] of Object.entries(breakpointsByFile)) {
@@ -1730,12 +1739,13 @@ export const IdePage: React.FC = () => {
   return (
     <div className="h-screen flex flex-col bg-[#FAF6F0] text-[#242821] overflow-hidden">
       {/* Top IDE Header */}
-      <header className="h-[54px] px-3 sm:px-4 bg-[#FAF6F0] border-b border-[#E6DED1] flex items-center justify-between gap-3 shrink-0">
+      <header className="relative h-[64px] px-3 sm:px-4 bg-[#FAF6F0] border-b border-[#E6DED1] flex items-center justify-between gap-3 shrink-0">
+        {/* Left Section: Logo + Project/Workspace + Active File Breadcrumb */}
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={() => setMobileExplorerOpen((v) => !v)}
-            className="md:hidden px-2 py-1 rounded-md border border-[#E6DED1] bg-white text-[11.5px] font-medium text-[#242821] cursor-pointer"
+            className="md:hidden h-8 px-2.5 rounded-[8px] border border-[#E6DED1] bg-white text-[11.5px] font-medium text-[#242821] cursor-pointer shrink-0"
           >
             Files
           </button>
@@ -1745,149 +1755,140 @@ export const IdePage: React.FC = () => {
           </Link>
 
           <div className="hidden md:flex items-center gap-1.5 text-[12.5px] text-[#6F7169] min-w-0">
-            <Link to="/dashboard" className="hover:text-[#242821]">
+            <Link to="/dashboard" className="hover:text-[#242821] whitespace-nowrap">
               My Projects
             </Link>
             <span>/</span>
-            <span className="font-semibold text-[#242821] truncate max-w-[180px]">
+            <span className="font-semibold text-[#242821] truncate max-w-[140px]">
               {project?.name || 'Project'}
             </span>
             {project && (
-              <span className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EFEAE0] border border-[#E6DED1] text-[10.5px] capitalize">
+              <span className="ml-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#EFEAE0] border border-[#E6DED1] text-[10px] capitalize shrink-0">
                 {project.visibility === 'private' ? (
-                  <Lock size={10} />
+                  <Lock size={9} />
                 ) : (
-                  <Users size={10} />
+                  <Users size={9} />
                 )}
                 {project.visibility}
               </span>
             )}
-          </div>
-
-          {activeFile && (
-            <div className="hidden xl:flex items-center gap-2 px-3 py-1 rounded-full bg-white border border-[#E6DED1] text-[11.5px]">
-              <span className="font-mono-code font-medium text-[#242821]">
+            {activeFile && (
+              <span className="hidden 2xl:inline-flex items-center gap-1.5 ml-1 pl-2 border-l border-[#E6DED1] font-mono-code text-[11.5px] text-[#4E5149] truncate max-w-[180px]">
                 {activeFile.path}
               </span>
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  wsSyncStatus === 'connected'
-                    ? 'bg-[#4A7C59]'
-                    : wsSyncStatus === 'connecting'
-                    ? 'bg-[#B58C49]'
-                    : 'bg-[#C84C45]'
-                }`}
-              />
-              <span className="text-[#6F7169]">
-                {dirtyFileIds.has(activeFile.id)
-                  ? 'Unsaved edits'
-                  : wsSyncStatus === 'connected'
-                  ? 'All changes synced'
-                  : wsSyncStatus}
-              </span>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="hidden sm:block mr-1">
-            <AvatarGroup
-              items={combinedCollabs.map((c) => ({ name: c.name }))}
-              max={3}
-            />
+        {/* Center Section: Collaboration/File Group + Runtime & Cloud/Local Group */}
+        <div className="hidden lg:flex items-center gap-2.5 shrink-0">
+          <div className="inline-flex items-center gap-1 p-1 rounded-[10px] bg-[#EFEAE0]/80 border border-[#E6DED1]">
+            {canInviteCollaborator && (
+              <SecondaryButton
+                type="button"
+                onClick={() => setInviteOpen(true)}
+                title="Invite Collaborator"
+                className="!h-8 !px-2.5 !py-0 !text-[12px] !rounded-[8px]"
+              >
+                <UserPlus size={13} />
+                <span className="hidden xl:inline">Invite Collaborator</span>
+              </SecondaryButton>
+            )}
+
+            <SecondaryButton
+              type="button"
+              onClick={handleShareLink}
+              title="Share Project Link"
+              className="!h-8 !px-2.5 !py-0 !text-[12px] !rounded-[8px]"
+            >
+              <Share2 size={13} />
+              <span className="hidden xl:inline">Share</span>
+            </SecondaryButton>
+
+            <SecondaryButton
+              type="button"
+              onClick={handleSaveFile}
+              loading={saving}
+              loadingText="Saving..."
+              disabled={!activeFile}
+              title="Save File (Ctrl+S)"
+              className="!h-8 !px-2.5 !py-0 !text-[12px] !rounded-[8px]"
+            >
+              <Save size={13} />
+              <span>Save</span>
+            </SecondaryButton>
           </div>
 
-          {canInviteCollaborator && (
+          <div className="inline-flex items-center gap-1 p-1 rounded-[10px] bg-[#EFEAE0]/80 border border-[#E6DED1]">
+            <ExecutionModeControls
+              mode={executionMode}
+              onModeChange={setExecutionMode}
+              cloudRuntimes={cloudRuntimes}
+              dockerAvailable={dockerAvailable}
+              localConnected={localConnected}
+              localRuntimes={localRuntimes}
+              localWorkspace={localWorkspace}
+              localError={localError}
+              onPairLocalAgent={handlePairLocalAgent}
+              onRefreshRuntimes={refreshRuntimeAndBuildInfo}
+              buildInfo={buildInfo}
+              selectedEntryFile={selectedEntryFile}
+              onSelectEntryFile={setSelectedEntryFile}
+            />
+          </div>
+        </div>
+
+        {/* Right Section: Run, Start Debugging, Avatar, Theme, Settings & Responsive Overflow */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="inline-flex items-center gap-1.5">
             <SecondaryButton
               type="button"
-              onClick={() => setInviteOpen(true)}
-              className="!px-2.5 !py-1.5 !text-[12px]"
+              onClick={handleRunCode}
+              disabled={running || !activeFile || project?.user_role === 'viewer'}
+              aria-busy={running || undefined}
+              title="Run Active File"
+              className="!h-8 !px-3 !py-0 !text-[12px] !rounded-[9px]"
             >
-              <UserPlus size={13} />
-              <span className="hidden sm:inline">Invite Collaborator</span>
+              <ButtonLoader
+                loading={running}
+                loadingText={runStatus === 'running' ? 'Running...' : 'Starting...'}
+                icon={<Play size={13} className="text-[#4A7C59]" />}
+                spinnerSize={13}
+              >
+                Run
+              </ButtonLoader>
             </SecondaryButton>
-          )}
 
-          <SecondaryButton
-            type="button"
-            onClick={handleShareLink}
-            className="!px-2.5 !py-1.5 !text-[12px] hidden md:inline-flex"
-          >
-            <Share2 size={13} />
-            <span>Share</span>
-          </SecondaryButton>
+            {running && activeRun && (
+              <SecondaryButton
+                type="button"
+                onClick={handleStopRun}
+                title="Stop Execution"
+                className="!h-8 !px-2.5 !py-0 !text-[12px] !rounded-[9px] !text-[#C84C45] !border-[#F4C7C3]"
+              >
+                <Square size={11} />
+                <span>Stop</span>
+              </SecondaryButton>
+            )}
 
-          <SecondaryButton
-            type="button"
-            onClick={handleSaveFile}
-            loading={saving}
-            loadingText="Saving..."
-            disabled={!activeFile}
-            className="!px-2.5 !py-1.5 !text-[12px]"
-          >
-            <Save size={13} />
-            <span>Save</span>
-          </SecondaryButton>
-
-          <ExecutionModeControls
-            mode={executionMode}
-            onModeChange={setExecutionMode}
-            cloudRuntimes={cloudRuntimes}
-            dockerAvailable={dockerAvailable}
-            localConnected={localConnected}
-            localRuntimes={localRuntimes}
-            localWorkspace={localWorkspace}
-            localError={localError}
-            onPairLocalAgent={handlePairLocalAgent}
-            onRefreshRuntimes={refreshRuntimeAndBuildInfo}
-            buildInfo={buildInfo}
-            selectedEntryFile={selectedEntryFile}
-            onSelectEntryFile={setSelectedEntryFile}
-          />
-
-          <SecondaryButton
-            type="button"
-            onClick={handleRunCode}
-            disabled={running || !activeFile || project?.user_role === 'viewer'}
-            aria-busy={running || undefined}
-            className="!px-3 !py-1.5 !text-[12px]"
-          >
-            <ButtonLoader
-              loading={running}
-              loadingText={runStatus === 'running' ? 'Running...' : 'Starting...'}
-              icon={<Play size={13} className="text-[#4A7C59]" />}
-              spinnerSize={13}
-            >
-              Run
-            </ButtonLoader>
-          </SecondaryButton>
-
-          {running && activeRun && (
-            <SecondaryButton
+            <PrimaryButton
               type="button"
-              onClick={handleStopRun}
-              className="!px-3 !py-1.5 !text-[12px] !text-[#C84C45] !border-[#F4C7C3]"
+              onClick={handleStartCdpDebug}
+              loading={startingDebug}
+              loadingText="Init..."
+              disabled={cdpSession.active || isViewer || !activeFile}
+              title={isJsFile ? 'Start Node.js CDP Debugging in Docker' : 'Start Debugging'}
+              className="!h-8 !px-3 !py-0 !text-[12px] !rounded-[9px]"
             >
-              <Square size={12} />
-              <span>Stop</span>
-            </SecondaryButton>
-          )}
-
-          <PrimaryButton
-            type="button"
-            onClick={handleStartCdpDebug}
-            loading={startingDebug}
-            loadingText="Initializing..."
-            disabled={cdpSession.active || isViewer || !activeFile}
-            title={isJsFile ? 'Start Node.js CDP Debugging in Docker' : 'Open Python Debugger'}
-            className="!px-3 !py-1.5 !text-[12px]"
-          >
-            <Bug size={13} />
-            <span>{cdpSession.active ? 'Debugging' : 'Start Debugging'}</span>
-          </PrimaryButton>
+              <Bug size={13} />
+              <span className="hidden sm:inline">
+                {cdpSession.active ? 'Debugging' : 'Start Debugging'}
+              </span>
+            </PrimaryButton>
+          </div>
 
           {cdpSession.active && (
-            <div className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-[10px] bg-white border border-[#E6DED1]">
+            <div className="hidden md:inline-flex items-center gap-0.5 px-1 py-0.5 rounded-[9px] bg-white border border-[#E6DED1]">
               <button
                 type="button"
                 title="Continue"
@@ -1895,7 +1896,7 @@ export const IdePage: React.FC = () => {
                 onClick={() => sendDebugWs({ type: 'continue' })}
                 className="p-1 rounded hover:bg-[#F5F1EA] text-[#4A7C59] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
               >
-                <Play size={13} />
+                <Play size={12} />
               </button>
               <button
                 type="button"
@@ -1904,7 +1905,7 @@ export const IdePage: React.FC = () => {
                 onClick={() => sendDebugWs({ type: 'pause' })}
                 className="p-1 rounded hover:bg-[#F5F1EA] text-[#B58C49] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
               >
-                <Pause size={13} />
+                <Pause size={12} />
               </button>
               <button
                 type="button"
@@ -1913,7 +1914,7 @@ export const IdePage: React.FC = () => {
                 onClick={() => sendDebugWs({ type: 'step-over' })}
                 className="p-1 rounded hover:bg-[#F5F1EA] text-[#242821] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
               >
-                <CornerDownRight size={13} />
+                <CornerDownRight size={12} />
               </button>
               <button
                 type="button"
@@ -1922,7 +1923,7 @@ export const IdePage: React.FC = () => {
                 onClick={() => sendDebugWs({ type: 'step-into' })}
                 className="p-1 rounded hover:bg-[#F5F1EA] text-[#242821] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
               >
-                <ArrowDownToLine size={13} />
+                <ArrowDownToLine size={12} />
               </button>
               <button
                 type="button"
@@ -1931,7 +1932,7 @@ export const IdePage: React.FC = () => {
                 onClick={() => sendDebugWs({ type: 'step-out' })}
                 className="p-1 rounded hover:bg-[#F5F1EA] text-[#242821] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
               >
-                <ArrowUpFromLine size={13} />
+                <ArrowUpFromLine size={12} />
               </button>
               <button
                 type="button"
@@ -1940,43 +1941,164 @@ export const IdePage: React.FC = () => {
                 onClick={() => sendDebugWs({ type: 'stop-debug' })}
                 className="p-1 rounded hover:bg-[#FDECEB] text-[#C84C45] disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
               >
-                <Square size={12} />
+                <Square size={11} />
               </button>
             </div>
           )}
 
-          <Avatar name={displayName} size="sm" status="Online" />
+          <div className="hidden sm:flex items-center gap-1.5 pl-1 border-l border-[#E6DED1]">
+            <button
+              type="button"
+              onClick={() => setExplorerCollapsed((v) => !v)}
+              title={explorerCollapsed ? 'Show Explorer' : 'Collapse Explorer'}
+              className={`hidden md:inline-flex h-8 w-8 items-center justify-center rounded-[8px] border cursor-pointer ${
+                !explorerCollapsed
+                  ? 'border-[#CFE2D4] bg-[#EEF5F0] text-[#3B6447]'
+                  : 'border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149]'
+              }`}
+            >
+              <PanelLeft size={14} />
+            </button>
 
-          <button
-            type="button"
-            onClick={handleToggleEditorTheme}
-            title={
-              editorTheme === 'terra-dark'
-                ? 'Switch editor to Terra Light'
-                : 'Switch editor to Terra Dark'
-            }
-            className="p-1.5 rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149] cursor-pointer"
-          >
-            {editorTheme === 'terra-dark' ? <Sun size={14} /> : <Moon size={14} />}
-          </button>
+            <button
+              type="button"
+              onClick={() => setRightPanelCollapsed((v) => !v)}
+              title={rightPanelCollapsed ? 'Show Collaborators & AI Panel' : 'Collapse Right Panel'}
+              className={`hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-[8px] border cursor-pointer ${
+                !rightPanelCollapsed
+                  ? 'border-[#CFE2D4] bg-[#EEF5F0] text-[#3B6447]'
+                  : 'border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149]'
+              }`}
+            >
+              <PanelRight size={14} />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setShortcutsOpen(true)}
-            title="Keyboard Shortcuts"
-            className="hidden sm:inline-flex p-1.5 rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149] cursor-pointer"
-          >
-            <Keyboard size={14} />
-          </button>
+            <button
+              type="button"
+              onClick={handleToggleEditorTheme}
+              title={
+                editorTheme === 'terra-dark'
+                  ? 'Switch editor to Terra Light'
+                  : 'Switch editor to Terra Dark'
+              }
+              className="h-8 w-8 inline-flex items-center justify-center rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149] cursor-pointer"
+            >
+              {editorTheme === 'terra-dark' ? <Sun size={14} /> : <Moon size={14} />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              title="Keyboard Shortcuts"
+              className="hidden xl:inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149] cursor-pointer"
+            >
+              <Keyboard size={14} />
+            </button>
+
+            <Link
+              to="/settings"
+              title="Workspace Settings"
+              className="hidden xl:inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149]"
+            >
+              <Settings size={14} />
+            </Link>
+
+            <Avatar name={displayName} size="sm" status="Online" />
+          </div>
 
           <button
             type="button"
             onClick={() => setMobileInspectorOpen((v) => !v)}
-            title="Toggle Collaborators & Debugger Panel"
-            className="lg:hidden p-1.5 rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149] cursor-pointer"
+            title="Toggle Collaborators & AI Panel"
+            className="lg:hidden h-8 w-8 inline-flex items-center justify-center rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149] cursor-pointer"
           >
             <PanelRight size={14} />
           </button>
+
+          {/* Compact Overflow Menu for smaller viewports */}
+          <div className="relative lg:hidden">
+            <button
+              type="button"
+              onClick={() => setHeaderOverflowOpen((v) => !v)}
+              title="Workspace Actions"
+              aria-label="More workspace actions"
+              className="h-8 w-8 inline-flex items-center justify-center rounded-[8px] border border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149] cursor-pointer"
+            >
+              <MoreHorizontal size={15} />
+            </button>
+
+            {headerOverflowOpen && (
+              <div className="absolute right-0 top-10 z-50 w-56 rounded-[12px] bg-white border border-[#E6DED1] shadow-lg p-2 space-y-1.5">
+                <button
+                  type="button"
+                  disabled={!activeFile || saving}
+                  onClick={() => {
+                    setHeaderOverflowOpen(false);
+                    void handleSaveFile();
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] text-[#242821] hover:bg-[#F5F1EA] cursor-pointer"
+                >
+                  <Save size={13} /> Save File
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHeaderOverflowOpen(false);
+                    handleShareLink();
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] text-[#242821] hover:bg-[#F5F1EA] cursor-pointer"
+                >
+                  <Share2 size={13} /> Share Project
+                </button>
+                {canInviteCollaborator && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHeaderOverflowOpen(false);
+                      setInviteOpen(true);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] text-[#242821] hover:bg-[#F5F1EA] cursor-pointer"
+                  >
+                    <UserPlus size={13} /> Invite Collaborator
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHeaderOverflowOpen(false);
+                    setShortcutsOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] text-[#242821] hover:bg-[#F5F1EA] cursor-pointer"
+                >
+                  <Keyboard size={13} /> Keyboard Shortcuts
+                </button>
+                <Link
+                  to="/settings"
+                  onClick={() => setHeaderOverflowOpen(false)}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[8px] text-[12px] text-[#242821] hover:bg-[#F5F1EA]"
+                >
+                  <Settings size={13} /> Settings
+                </Link>
+                <div className="pt-1 border-t border-[#EDE6DA]">
+                  <ExecutionModeControls
+                    mode={executionMode}
+                    onModeChange={setExecutionMode}
+                    cloudRuntimes={cloudRuntimes}
+                    dockerAvailable={dockerAvailable}
+                    localConnected={localConnected}
+                    localRuntimes={localRuntimes}
+                    localWorkspace={localWorkspace}
+                    localError={localError}
+                    onPairLocalAgent={handlePairLocalAgent}
+                    onRefreshRuntimes={refreshRuntimeAndBuildInfo}
+                    buildInfo={buildInfo}
+                    selectedEntryFile={selectedEntryFile}
+                    onSelectEntryFile={setSelectedEntryFile}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -2036,11 +2158,18 @@ export const IdePage: React.FC = () => {
         )}
         {/* Left Explorer */}
         <div
+          style={
+            !mobileExplorerOpen && !explorerCollapsed
+              ? { width: `${explorerWidth}px` }
+              : undefined
+          }
           className={`${
             mobileExplorerOpen
-              ? 'fixed inset-y-[54px] left-0 z-40 w-[248px] shadow-xl'
-              : 'hidden'
-          } md:static md:block md:w-[236px] shrink-0 h-full`}
+              ? 'fixed inset-y-[52px] left-0 z-40 w-[248px] shadow-xl'
+              : explorerCollapsed
+              ? 'hidden'
+              : 'hidden md:block'
+          } shrink-0 h-full`}
         >
           <ProjectExplorer
             projectName={project?.name || 'Workspace'}
@@ -2064,12 +2193,62 @@ export const IdePage: React.FC = () => {
           />
         </div>
 
+        {/* Left Explorer Resizer */}
+        {!explorerCollapsed && (
+          <div
+            title="Drag to resize Explorer"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              const startX = e.clientX;
+              const startW = explorerWidth;
+              const onMove = (mv: MouseEvent) => {
+                setExplorerWidth(Math.max(180, Math.min(340, startW + (mv.clientX - startX))));
+              };
+              const onUp = () => {
+                window.removeEventListener('mousemove', onMove);
+                window.removeEventListener('mouseup', onUp);
+              };
+              window.addEventListener('mousemove', onMove);
+              window.addEventListener('mouseup', onUp);
+            }}
+            className="hidden md:block w-1 cursor-col-resize bg-transparent hover:bg-[#4A7C59]/60 transition-colors shrink-0"
+          />
+        )}
+
         {/* Center Editor & Terminal */}
         <main
           className={`flex-1 flex flex-col min-w-0 ${
             editorTheme === 'terra-dark' ? 'bg-[#111714]' : 'bg-white'
           }`}
         >
+          {/* Active File Breadcrumb Strip */}
+          {activeFile && (
+            <div className="h-[28px] px-3 bg-[#141C18] border-b border-[#223029] flex items-center justify-between text-[11px] font-mono-code text-[#9AB0A2] shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0 truncate">
+                <span className="text-[#6F8578]">{project?.name || 'workspace'}</span>
+                <span className="text-[#4F6357]">/</span>
+                <span className="text-[#E4EBE6] truncate">{activeFile.path}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    wsSyncStatus === 'connected'
+                      ? 'bg-[#4A7C59]'
+                      : wsSyncStatus === 'connecting'
+                      ? 'bg-[#B58C49]'
+                      : 'bg-[#C84C45]'
+                  }`}
+                />
+                <span className="text-[10.5px] text-[#8FA195]">
+                  {dirtyFileIds.has(activeFile.id)
+                    ? 'Unsaved edits'
+                    : wsSyncStatus === 'connected'
+                    ? 'All changes synced'
+                    : wsSyncStatus}
+                </span>
+              </div>
+            </div>
+          )}
           {/* Editor File Tabs */}
           <div className="h-[38px] bg-[#18201C] border-b border-[#26332C] flex items-center justify-between px-2 overflow-x-auto shrink-0">
             <div className="flex items-center gap-1 min-w-0">
@@ -2500,34 +2679,82 @@ export const IdePage: React.FC = () => {
                   revisionNonce={previewNonce}
                 />
               ) : bottomTab === 'debug' ? (
-                cdpConsoleLogs.length > 0 ? (
-                  cdpConsoleLogs.map((entry) => (
-                    <div
-                      key={entry.id}
-                      className={
-                        entry.stream === 'error' || entry.stream === 'stderr'
-                          ? 'text-[#F28B82]'
-                          : entry.stream === 'debugger'
-                          ? 'text-[#8CC9A2]'
-                          : 'text-[#D7E2DA]'
-                      }
-                    >
-                      <span className="text-[#6F8578] mr-2">[{entry.timestamp}]</span>
-                      {entry.stream !== 'stdout' && (
-                        <span className="uppercase text-[10.5px] mr-1.5 opacity-80">
-                          [{entry.stream}]
-                        </span>
-                      )}
-                      {entry.text}
-                    </div>
-                  ))
-                ) : activeDebug?.output ? (
-                  activeDebug.output.split('\n').map((l, i) => <div key={i}>{l}</div>)
-                ) : (
-                  <div className="text-[#8FA195]">
-                    No active debug console session. Set breakpoints and click Start Debugging to inspect variables and state.
+                <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-3">
+                  <div className="space-y-1 min-w-0">
+                    {startingDebug && (
+                      <div className="p-2 rounded-[8px] bg-[#141C18] border border-[#223029] text-[#8CC9A2] text-[11.5px]">
+                        {CODESYNC_LOADING_MESSAGES.debug}
+                      </div>
+                    )}
+                    {cdpConsoleLogs.length > 0 ? (
+                      cdpConsoleLogs.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className={
+                            entry.stream === 'error' || entry.stream === 'stderr'
+                              ? 'text-[#F28B82]'
+                              : entry.stream === 'debugger'
+                              ? 'text-[#8CC9A2]'
+                              : 'text-[#D7E2DA]'
+                          }
+                        >
+                          <span className="text-[#6F8578] mr-2">[{entry.timestamp}]</span>
+                          {entry.stream !== 'stdout' && (
+                            <span className="uppercase text-[10.5px] mr-1.5 opacity-80">
+                              [{entry.stream}]
+                            </span>
+                          )}
+                          {entry.text}
+                        </div>
+                      ))
+                    ) : activeDebug?.output ? (
+                      activeDebug.output.split('\n').map((l, i) => <div key={i}>{l}</div>)
+                    ) : (
+                      <div className="text-[#8FA195]">
+                        No active debug console session. Set breakpoints and click Start Debugging to inspect variables and call stack.
+                      </div>
+                    )}
                   </div>
-                )
+
+                  {(cdpSession.active || cdpSession.variables.length > 0 || cdpSession.call_stack.length > 0) && (
+                    <div className="space-y-2 rounded-[10px] bg-[#F5F1EA] p-2 text-[#242821] font-sans">
+                      <div className="flex items-center justify-between text-[11px] px-1">
+                        <span className="font-mono-code font-semibold uppercase text-[#6F7169]">
+                          Debug Session
+                        </span>
+                        <StatusBadge
+                          tone={
+                            cdpSession.active && cdpSession.is_stale
+                              ? 'amber'
+                              : cdpSession.status === 'paused'
+                              ? 'amber'
+                              : cdpSession.status === 'running' || cdpSession.status === 'starting'
+                              ? 'green'
+                              : cdpSession.status === 'error'
+                              ? 'red'
+                              : 'neutral'
+                          }
+                          dot
+                        >
+                          <span className="capitalize">
+                            {cdpSession.active && cdpSession.is_stale ? 'Stale' : cdpSession.status}
+                          </span>
+                        </StatusBadge>
+                      </div>
+                      <VariablesPanel
+                        variables={cdpSession.variables}
+                        status={cdpSession.status}
+                      />
+                      <CallStackPanel
+                        frames={cdpSession.call_stack}
+                        selectedFrameId={cdpSession.selected_frame_id}
+                        canControl={isDebugOwner}
+                        status={cdpSession.status}
+                        onSelectFrame={handleSelectStackFrame}
+                      />
+                    </div>
+                  )}
+                </div>
               ) : terminalEntries.length === 0 ? (
                 <div className="text-[#8FA195]">
                   Terminal cleared ({terminalCwd}). Enter a command below to run in the isolated workspace.
@@ -2643,19 +2870,48 @@ export const IdePage: React.FC = () => {
           </section>
         </main>
 
-        {/* Right Collaborators & Debugger Panel */}
+        {/* Right Panel Resizer */}
+        {!rightPanelCollapsed && (
+          <div
+            title="Drag to resize Right Panel"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              const startX = e.clientX;
+              const startW = rightPanelWidth;
+              const onMove = (mv: MouseEvent) => {
+                setRightPanelWidth(Math.max(240, Math.min(380, startW + (startX - mv.clientX))));
+              };
+              const onUp = () => {
+                window.removeEventListener('mousemove', onMove);
+                window.removeEventListener('mouseup', onUp);
+              };
+              window.addEventListener('mousemove', onMove);
+              window.addEventListener('mouseup', onUp);
+            }}
+            className="hidden lg:block w-1 cursor-col-resize bg-transparent hover:bg-[#4A7C59]/60 transition-colors shrink-0"
+          />
+        )}
+
+        {/* Right Collaborators & AI Assistant Panel (2 Tabs Only) */}
         <aside
+          style={
+            !mobileInspectorOpen && !rightPanelCollapsed
+              ? { width: `${rightPanelWidth}px` }
+              : undefined
+          }
           className={`${
             mobileInspectorOpen
-              ? 'fixed inset-y-[54px] right-0 z-40 flex w-[280px] shadow-xl'
-              : 'hidden'
-          } lg:static lg:flex w-[280px] shrink-0 bg-[#F5F1EA] border-l border-[#E6DED1] flex-col justify-between h-full`}
+              ? 'fixed inset-y-[64px] right-0 z-40 flex w-[300px] shadow-xl'
+              : rightPanelCollapsed
+              ? 'hidden'
+              : 'hidden lg:static lg:flex'
+          } shrink-0 bg-[#F5F1EA] border-l border-[#E6DED1] flex-col justify-between h-full`}
         >
-          <div className="px-3 pt-2.5 pb-2 border-b border-[#E6DED1] grid grid-cols-2 gap-1.5 bg-[#EFEAE0]">
+          <div className="px-2.5 pt-2 pb-1.5 border-b border-[#E6DED1] grid grid-cols-2 gap-1.5 bg-[#EFEAE0] shrink-0">
             <button
               type="button"
               onClick={() => setRightTab('collaborators')}
-              className={`py-1.5 rounded-[8px] text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+              className={`py-1.5 rounded-[8px] text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                 rightTab === 'collaborators'
                   ? 'bg-white border border-[#E6DED1] text-[#242821] shadow-2xs'
                   : 'text-[#5C5E56] hover:text-[#242821]'
@@ -2665,100 +2921,51 @@ export const IdePage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setRightTab('debugger')}
-              className={`py-1.5 rounded-[8px] text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                rightTab === 'debugger'
+              onClick={() => setRightTab('ai')}
+              className={`py-1.5 rounded-[8px] text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                rightTab === 'ai'
                   ? 'bg-white border border-[#E6DED1] text-[#242821] shadow-2xs'
                   : 'text-[#5C5E56] hover:text-[#242821]'
               }`}
             >
-              <Bug size={12} /> Debugger
-              {cdpSession.active && (
-                <span className="w-1.5 h-1.5 rounded-full bg-[#4A7C59]" />
-              )}
+              <Sparkles size={12} className="text-[#4A7C59]" /> AI Assistant
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
-            {rightTab === 'debugger' ? (
-              <>
-                {startingDebug && (
-                  <div className="p-2.5 rounded-[10px] bg-white border border-[#E6DED1]">
-                    <CodeSyncInlineLoader message={CODESYNC_LOADING_MESSAGES.debug} />
-                  </div>
-                )}
-                <div className="bg-white rounded-[12px] border border-[#E6DED1] p-3 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono-code text-[10.5px] font-semibold uppercase tracking-wider text-[#6F7169]">
-                      DEBUG SESSION
-                    </span>
-                    <StatusBadge
-                      tone={
-                        cdpSession.active && cdpSession.is_stale
-                          ? 'amber'
-                          : cdpSession.status === 'paused'
-                          ? 'amber'
-                          : cdpSession.status === 'running' || cdpSession.status === 'starting'
-                          ? 'green'
-                          : cdpSession.status === 'error'
-                          ? 'red'
-                          : 'neutral'
-                      }
-                      dot
-                    >
-                      <span className="capitalize">
-                        {cdpSession.active && cdpSession.is_stale ? 'Stale' : cdpSession.status}
-                      </span>
-                    </StatusBadge>
-                  </div>
-                  {cdpSession.active ? (
-                    <div className="text-[11.5px] text-[#4E5149] space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span>
-                          Owner: <strong>{cdpSession.owner_name}</strong>
-                        </span>
-                        {cdpSession.is_stale && (
-                          <span className="text-[10.5px] font-medium text-[#9E6C24] capitalize">
-                            ({cdpSession.status})
-                          </span>
-                        )}
-                      </div>
-                      <div className="font-mono-code text-[11px] text-[#6F7169] truncate">
-                        Entry: {cdpSession.entry_file}
-                      </div>
-                      {cdpSession.is_stale && (
-                        <div className="mt-1 px-2.5 py-1.5 rounded-[8px] bg-[#FCF4E1] border border-[#EAD7A7] text-[11px] text-[#8E6826]">
-                          Stale — source changed after debugging started.
-                        </div>
-                      )}
-                      {!isDebugOwner && (
-                        <div className="mt-1.5 px-2.5 py-1.5 rounded-[8px] bg-[#FCF4E1] border border-[#EAD7A7] text-[11px] text-[#8E6826]">
-                          Read-only observer mode. Only {cdpSession.owner_name} can control this session.
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="text-[11.5px] text-[#6F7169]">
-                      Open a JavaScript file, set gutter breakpoints, and click Start Debugging.
-                    </div>
-                  )}
-                </div>
+          <div className="flex-1 min-h-0 overflow-hidden">
+            {/* Keep AI Assistant mounted so conversation & WebSocket state persist across tab switches */}
+            <div className={rightTab === 'ai' ? 'h-full flex flex-col' : 'hidden'}>
+              <AiAgentPanel
+                projectId={projectId}
+                canEdit={!isViewer}
+                activeFilePath={activeFile?.path || null}
+                onFilesUpdated={async () => {
+                  const [fileList, revList] = await Promise.all([
+                    filesApi.list(projectId),
+                    filesApi.revisions(projectId),
+                  ]);
+                  setFiles(fileList);
+                  setRevisions(revList);
+                }}
+                onOpenFilePath={async (filePath) => {
+                  let match = filesRef.current.find((f) => f.path === filePath);
+                  if (!match) {
+                    const fileList = await filesApi.list(projectId);
+                    setFiles(fileList);
+                    match = fileList.find((f) => f.path === filePath);
+                  }
+                  if (match) {
+                    setActiveFileId(match.id);
+                    setOpenTabIds((prev) =>
+                      prev.includes(match!.id) ? prev : [...prev, match!.id]
+                    );
+                  }
+                }}
+                onOpenPreview={() => setBottomTab('preview')}
+              />
+            </div>
 
-                <VariablesPanel
-                  variables={cdpSession.variables}
-                  status={cdpSession.status}
-                />
-
-                <CallStackPanel
-                  frames={cdpSession.call_stack}
-                  selectedFrameId={cdpSession.selected_frame_id}
-                  canControl={isDebugOwner}
-                  status={cdpSession.status}
-                  onSelectFrame={handleSelectStackFrame}
-                />
-              </>
-            ) : (
-              <>
+            <div className={rightTab === 'collaborators' ? 'h-full overflow-y-auto p-3.5 space-y-4' : 'hidden'}>
             <div>
               <div className="flex items-center justify-between mb-3">
                 <span className="font-mono-code text-[10.5px] font-semibold uppercase tracking-wider text-[#6F7169] inline-flex items-center gap-1.5">
@@ -2805,35 +3012,34 @@ export const IdePage: React.FC = () => {
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-2.5">
+              <div className="flex items-center justify-between mb-2">
                 <span className="font-mono-code text-[10.5px] font-semibold uppercase tracking-wider text-[#6F7169]">
                   LIVE ACTIVITY
                 </span>
                 <span className="w-2 h-2 rounded-full bg-[#4A7C59]" />
               </div>
-              <div className="space-y-2">
+              <div className="space-y-1.5 border-l-2 border-[#E6DED1] pl-2.5 ml-1">
                 {revisions.slice(0, 6).map((rev) => (
                   <div
                     key={rev.id}
-                    className="p-2.5 rounded-[10px] bg-white border border-[#EDE6DA] text-[12px]"
+                    className="py-1.5 px-2 rounded-[8px] bg-white border border-[#EDE6DA] text-[11px]"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-[#242821]">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="font-semibold text-[#242821] truncate">
                         {rev.updated_by_name || 'Developer'}
                       </span>
-                      <span className="font-mono-code text-[10.5px] text-[#4A7C59]">
-                        Rev {rev.revision}
+                      <span className="font-mono-code text-[10px] text-[#4A7C59] shrink-0">
+                        r{rev.revision}
                       </span>
                     </div>
-                    <div className="mt-0.5 text-[#6F7169] truncate">
+                    <div className="text-[#6F7169] truncate text-[10.5px]">
                       {rev.change_summary}
                     </div>
                   </div>
                 ))}
               </div>
             </div>
-              </>
-            )}
+            </div>
           </div>
 
           <div className="p-3 border-t border-[#E6DED1] bg-[#EFEAE0] text-[11px] font-mono-code text-[#4E5149] flex items-center justify-between">

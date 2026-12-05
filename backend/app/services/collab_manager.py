@@ -133,6 +133,41 @@ class CollaborationManager:
         """Return the live server-decoded Yjs plain text if Yjs updates have been observed."""
         return self.doc_texts.get(room_id)
 
+    async def apply_server_text_update(self, room_id: str, new_text: str) -> Optional[str]:
+        """
+        Apply a server-originated text update (e.g. Gemini AI file edit) into the room's
+        authoritative Yjs CRDT document and broadcast the binary sync-update frame to all
+        connected Yjs WebSocket peers without disconnecting anyone.
+        """
+        frame: Optional[bytes] = None
+        peers: list[WebSocket] = []
+        async with self._lock:
+            doc = self.doc_crdts.get(room_id)
+            if doc is None:
+                doc = pycrdt.Doc()
+                doc.get("monaco", type=pycrdt.Text)
+                self.doc_crdts[room_id] = doc
+            ytext = doc.get("monaco", type=pycrdt.Text)
+            before_state = doc.get_state()
+            ytext.clear()
+            if new_text:
+                ytext.insert(0, new_text)
+            update_bytes = doc.get_update(before_state)
+            frame = pycrdt.create_update_message(update_bytes)
+            buf = self.doc_updates.setdefault(room_id, [])
+            buf.append(frame)
+            if len(buf) > 250:
+                self.doc_updates[room_id] = buf[-250:]
+            self.doc_texts[room_id] = str(ytext)
+            peers = list(self.doc_rooms.get(room_id, set()))
+
+        for peer in peers:
+            try:
+                await peer.send_bytes(frame)
+            except Exception:
+                pass
+        return self.doc_texts.get(room_id)
+
     async def broadcast_doc_bytes(
         self,
         room_id: str,

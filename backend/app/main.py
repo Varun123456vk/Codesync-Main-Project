@@ -25,6 +25,7 @@ from app.api.routes.github import router as github_router
 from app.api.routes.notifications import router as notifications_router
 from app.api.routes.admin_email import router as admin_email_router
 from app.api.routes.ws import router as ws_router
+from app.api.routes.ai_routes import router as ai_router, ws_router as ai_ws_router
 from app.integrations.email import email_integrations_router
 
 logging.basicConfig(level=logging.INFO)
@@ -44,6 +45,11 @@ async def lifespan(app: FastAPI):
         "SMTP env presence: %s | configured=%s",
         settings.smtp_env_presence(),
         settings.is_smtp_configured,
+    )
+    logger.info(
+        "Gemini AI configured=%s | model=%s",
+        settings.is_gemini_configured,
+        settings.effective_gemini_model,
     )
     yield
     await engine.dispose()
@@ -124,8 +130,10 @@ app.include_router(github_router, prefix="/api")
 app.include_router(notifications_router, prefix="/api")
 app.include_router(admin_email_router, prefix="/api")
 app.include_router(email_integrations_router, prefix="/api")
+app.include_router(ai_router, prefix="/api")
 app.include_router(runs_ws_router)
 app.include_router(ws_router)
+app.include_router(ai_ws_router)
 
 
 @app.get("/health", tags=["System"])
