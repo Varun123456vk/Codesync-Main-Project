@@ -7,13 +7,16 @@ GitHub Integration Service:
 """
 import asyncio
 import base64
+import hashlib
 import io
 import logging
+import secrets
 import uuid as uuid_mod
 import zipfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlencode
 from uuid import UUID
 
 import httpx
@@ -22,7 +25,9 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.projects import _serialize_project
+from app.core.config import settings
 from app.db.database import AsyncSessionLocal
+from app.integrations.email.encryption import decrypt_token, encrypt_token
 from app.models.file import (
     FileSnapshot,
     ProjectFile,
@@ -30,14 +35,16 @@ from app.models.file import (
     filename_from_path,
     parent_dir_from_path,
 )
-from app.models.github import GitHubConnection, GitHubRepository
+from app.models.github import GitHubConnection, GitHubOAuthState, GitHubRepository
 from app.models.project import Project
 from app.models.revision import SourceRevisionEvent
 from app.models.user import MemberRole, ProjectMember, User
 from app.schemas.github import (
+    GitHubBranchResponse,
     GitHubConnectionStatusResponse,
     GitHubImportProgressResponse,
     GitHubImportResponse,
+    GitHubOAuthAuthorizeResponse,
     GitHubRepositoryResponse,
     GitHubSyncResponse,
 )
@@ -391,6 +398,7 @@ async def sync_user_github_repositories(
     )
     conn = conn_res.scalar_one_or_none()
     scopes_csv = ",".join(scopes)
+    encrypted_tok = encrypt_token(clean_token)
     if not conn:
         conn = GitHubConnection(
             supabase_user_id=current_user.supabase_user_id,
@@ -400,6 +408,8 @@ async def sync_user_github_repositories(
             github_avatar_url=gh_user.get("avatar_url"),
             granted_scopes=scopes_csv,
             private_repo_access=private_repo_access,
+            encrypted_access_token=encrypted_tok,
+            token_updated_at=now,
             last_synced_at=now,
             disconnected_at=None,
         )
@@ -411,6 +421,8 @@ async def sync_user_github_repositories(
         conn.github_avatar_url = gh_user.get("avatar_url")
         conn.granted_scopes = scopes_csv
         conn.private_repo_access = private_repo_access
+        conn.encrypted_access_token = encrypted_tok
+        conn.token_updated_at = now
         conn.last_synced_at = now
         conn.disconnected_at = None
 
@@ -1069,3 +1081,262 @@ def _serialize_job(job: ImportJobState) -> GitHubImportProgressResponse:
         error=job.error,
         result=job.result,
     )
+
+
+async def get_user_github_token(user: User, db: AsyncSession) -> Optional[str]:
+    """Return decrypted GitHub OAuth token strictly belonging to `user`, or None."""
+    res = await db.execute(
+        select(GitHubConnection).where(
+            GitHubConnection.supabase_user_id == user.supabase_user_id,
+            GitHubConnection.disconnected_at.is_(None),
+        )
+    )
+    conn = res.scalar_one_or_none()
+    if not conn or not conn.encrypted_access_token:
+        return None
+    return decrypt_token(conn.encrypted_access_token)
+
+
+def _hash_oauth_state(raw_state: str) -> str:
+    return hashlib.sha256(raw_state.strip().encode("utf-8")).hexdigest()
+
+
+async def create_github_oauth_authorize_url(
+    current_user: User,
+    include_private: bool,
+    db: AsyncSession,
+    redirect_to: Optional[str] = None,
+) -> GitHubOAuthAuthorizeResponse:
+    """Create a CSRF-protected GitHub OAuth authorization URL with minimum required scopes."""
+    client_id = (settings.GITHUB_CLIENT_ID or "").strip()
+    if not client_id or not (settings.GITHUB_CLIENT_SECRET or "").strip():
+        return GitHubOAuthAuthorizeResponse(authorize_url="", configured=False)
+
+    scopes = "repo read:user user:email" if include_private else "read:user user:email"
+    raw_state = secrets.token_urlsafe(32)
+    now = datetime.now(timezone.utc)
+    state_row = GitHubOAuthState(
+        supabase_user_id=current_user.supabase_user_id,
+        state_token_hash=_hash_oauth_state(raw_state),
+        scopes=scopes,
+        redirect_to=(redirect_to or f"{settings.effective_frontend_url}/settings?tab=integrations")[:500],
+        expires_at=now + timedelta(minutes=10),
+    )
+    db.add(state_row)
+    await db.commit()
+
+    params = urlencode(
+        {
+            "client_id": client_id,
+            "redirect_uri": settings.effective_github_redirect_uri,
+            "scope": scopes,
+            "state": raw_state,
+        }
+    )
+    return GitHubOAuthAuthorizeResponse(
+        authorize_url=f"https://github.com/login/oauth/authorize?{params}",
+        configured=True,
+    )
+
+
+async def handle_github_oauth_callback(
+    code: str,
+    state: str,
+    db: AsyncSession,
+) -> str:
+    """Validate single-use OAuth state, exchange code for token, encrypt at rest, and sync repos."""
+    if not code or not state:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Missing OAuth code or state.")
+
+    state_hash = _hash_oauth_state(state)
+    res = await db.execute(select(GitHubOAuthState).where(GitHubOAuthState.state_token_hash == state_hash))
+    state_row = res.scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+    if not state_row or state_row.consumed_at is not None or state_row.expires_at < now:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired GitHub OAuth state.")
+
+    state_row.consumed_at = now
+    await db.commit()
+
+    user_res = await db.execute(select(User).where(User.supabase_user_id == state_row.supabase_user_id))
+    user = user_res.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Authenticated CodeSync user not found.")
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        token_resp = await client.post(
+            "https://github.com/login/oauth/access_token",
+            headers={"Accept": "application/json"},
+            data={
+                "client_id": (settings.GITHUB_CLIENT_ID or "").strip(),
+                "client_secret": (settings.GITHUB_CLIENT_SECRET or "").strip(),
+                "code": code.strip(),
+                "redirect_uri": settings.effective_github_redirect_uri,
+            },
+        )
+        if token_resp.status_code >= 400:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="GitHub OAuth token exchange failed.")
+        token_json = token_resp.json()
+        access_token = (token_json.get("access_token") or "").strip()
+        if not access_token:
+            err_desc = token_json.get("error_description") or token_json.get("error") or "Authorization rejected."
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"GitHub OAuth failed: {err_desc}")
+
+    await sync_user_github_repositories(current_user=user, provider_token=access_token, db=db)
+    base_redirect = state_row.redirect_to or f"{settings.effective_frontend_url}/settings?tab=integrations"
+    sep = "&" if "?" in base_redirect else "?"
+    return f"{base_redirect}{sep}github_oauth=connected"
+
+
+async def list_repository_branches(
+    current_user: User,
+    owner: str,
+    repo: str,
+    db: AsyncSession,
+    provider_token: Optional[str] = None,
+) -> List[GitHubBranchResponse]:
+    """List branches for an authorized repository belonging to the connected GitHub user."""
+    repo_res = await db.execute(
+        select(GitHubRepository).where(
+            GitHubRepository.supabase_user_id == current_user.supabase_user_id,
+            GitHubRepository.full_name == f"{owner}/{repo}",
+        )
+    )
+    repo_record = repo_res.scalar_one_or_none()
+    if not repo_record:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Repository is not synced under your connected GitHub account.",
+        )
+
+    token = (provider_token or "").strip() or await get_user_github_token(current_user, db)
+    if not token and repo_record.is_private:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="GitHub authorization is required to list branches for private repositories.",
+        )
+
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        resp = await client.get(
+            f"{GITHUB_API_BASE}/repos/{owner}/{repo}/branches",
+            headers=_github_headers(token),
+            params={"per_page": 100},
+        )
+        _raise_for_github_error(resp, f"listing branches for {owner}/{repo}")
+        items = resp.json()
+
+    branches: List[GitHubBranchResponse] = []
+    for item in items:
+        name = str(item.get("name") or "")
+        if not name:
+            continue
+        commit_obj = item.get("commit") or {}
+        branches.append(
+            GitHubBranchResponse(
+                name=name,
+                is_default=(name == repo_record.default_branch),
+                protected=bool(item.get("protected", False)),
+                commit_sha=commit_obj.get("sha"),
+            )
+        )
+    return branches
+
+
+async def link_project_to_github_repo(
+    project_id: UUID,
+    repository_id: str,
+    branch: Optional[str],
+    import_files: bool,
+    current_user: User,
+    db: AsyncSession,
+) -> Project:
+    """Link an existing CodeSync project to a GitHub repository and branch (Owner/Admin/Editor)."""
+    proj_res = await db.execute(select(Project).where(Project.id == project_id))
+    project = proj_res.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+
+    if project.owner_id != current_user.id:
+        mem_res = await db.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project_id,
+                ProjectMember.user_id == current_user.id,
+            )
+        )
+        mem = mem_res.scalar_one_or_none()
+        if not mem or mem.role == MemberRole.VIEWER:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only project Owners, Admins, or Editors can link a GitHub repository.",
+            )
+
+    repo_record = await _resolve_repo_record(repository_id, current_user, db)
+    selected_branch = (branch or repo_record.default_branch or "main").strip()
+    project.github_repository_id = repo_record.github_repository_id
+    project.github_full_name = repo_record.full_name
+    project.github_branch = selected_branch
+    project.source_type = "github" if import_files else (project.source_type or "manual")
+
+    if import_files:
+        token = await get_user_github_token(current_user, db)
+        async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
+            archive_resp = await client.get(
+                f"{GITHUB_API_BASE}/repos/{repo_record.github_owner}/{repo_record.repository_name}/zipball/{selected_branch}",
+                headers=_github_headers(token),
+            )
+            _raise_for_github_error(archive_resp, f"downloading {repo_record.full_name}@{selected_branch}")
+        entries, _ = _extract_zip_entries(archive_resp.content)
+        existing_files_res = await db.execute(select(ProjectFile).where(ProjectFile.project_id == project.id))
+        existing_by_path = {f.path: f for f in existing_files_res.scalars().all()}
+        for entry in entries:
+            if entry.file_type == "folder":
+                if entry.path not in existing_by_path:
+                    db.add(
+                        ProjectFile(
+                            project_id=project.id,
+                            name=filename_from_path(entry.path),
+                            path=entry.path,
+                            parent_dir=parent_dir_from_path(entry.path),
+                            file_type="folder",
+                            language="plaintext",
+                            content="",
+                            file_size=0,
+                            revision=1,
+                            content_hash=compute_sha256(""),
+                        )
+                    )
+            elif entry.file_type == "text":
+                existing = existing_by_path.get(entry.path)
+                if existing:
+                    existing.content = entry.text_content
+                    existing.file_size = len(entry.text_content.encode("utf-8"))
+                    existing.content_hash = compute_sha256(entry.text_content)
+                    existing.revision += 1
+                else:
+                    db.add(
+                        ProjectFile(
+                            project_id=project.id,
+                            name=filename_from_path(entry.path),
+                            path=entry.path,
+                            parent_dir=parent_dir_from_path(entry.path),
+                            file_type="text",
+                            language=entry.language,
+                            content=entry.text_content,
+                            file_size=len(entry.text_content.encode("utf-8")),
+                            revision=1,
+                            content_hash=compute_sha256(entry.text_content),
+                        )
+                    )
+        await sync_project_workspace(project.id, db)
+
+    await record_activity(
+        db=db,
+        project_id=project.id,
+        actor_user_id=current_user.id,
+        event_type="github_linked",
+        description=f"{current_user.name} linked GitHub repository {repo_record.full_name} ({selected_branch})",
+        meta={"repository": repo_record.full_name, "branch": selected_branch},
+    )
+    await db.commit()
+    await db.refresh(project)
+    return project

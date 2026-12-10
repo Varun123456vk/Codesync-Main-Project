@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronUp,
   CornerDownRight,
+  GitBranch,
   Keyboard,
   Lock,
   Maximize2,
@@ -46,6 +47,7 @@ import {
 } from '../services/api';
 import { InviteCollaboratorModal } from '../components/common/InviteCollaboratorModal';
 import { AiAgentPanel } from '../components/ide/AiAgentPanel';
+import { GitSourceControlPanel } from '../components/ide/GitSourceControlPanel';
 import type {
   CdpCallFrame,
   CdpDebugConsoleEntry,
@@ -281,6 +283,9 @@ export const IdePage: React.FC = () => {
 
   const [inviteOpen, setInviteOpen] = useState(false);
   const [rightTab, setRightTab] = useState<'collaborators' | 'ai'>('collaborators');
+  const [gitDrawerOpen, setGitDrawerOpen] = useState(false);
+  const [gitChangedCount, setGitChangedCount] = useState(0);
+  const [gitBranchName, setGitBranchName] = useState<string | null>(null);
   const [headerOverflowOpen, setHeaderOverflowOpen] = useState(false);
   const [breakpointsByFile, setBreakpointsByFile] = useState<Record<string, number[]>>({});
   const [cdpSession, setCdpSession] = useState<CdpDebugSessionState>({
@@ -1972,6 +1977,27 @@ export const IdePage: React.FC = () => {
 
             <button
               type="button"
+              onClick={() => setGitDrawerOpen((v) => !v)}
+              title={`Source Control (${gitBranchName || project?.github_branch || 'main'})`}
+              className={`relative inline-flex h-8 items-center gap-1.5 px-2.5 rounded-[8px] border text-[12px] font-medium cursor-pointer ${
+                gitDrawerOpen
+                  ? 'border-[#CFE2D4] bg-[#EEF5F0] text-[#3B6447]'
+                  : 'border-[#E6DED1] bg-white hover:bg-[#EFEAE0] text-[#4E5149]'
+              }`}
+            >
+              <GitBranch size={13} />
+              <span className="hidden xl:inline font-mono-code max-w-[90px] truncate">
+                {gitBranchName || project?.github_branch || 'Git'}
+              </span>
+              {gitChangedCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-[#4A7C59] text-white text-[10px] font-mono-code leading-tight">
+                  {gitChangedCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setRightPanelCollapsed((v) => !v)}
               title={rightPanelCollapsed ? 'Show Collaborators & AI Panel' : 'Collapse Right Panel'}
               className={`hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-[8px] border cursor-pointer ${
@@ -3105,6 +3131,44 @@ export const IdePage: React.FC = () => {
           ))}
         </div>
       </Modal>
+
+      {/* Slide-over Source Control (Git & GitHub) Drawer */}
+      {gitDrawerOpen && project && (
+        <aside className="fixed inset-y-[64px] right-0 z-50 w-[340px] max-w-[92vw] bg-[#F5F1EA] border-l border-[#E6DED1] shadow-2xl flex flex-col">
+          <div className="px-3.5 py-2.5 border-b border-[#E6DED1] bg-[#EFEAE0] flex items-center justify-between">
+            <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[#242821]">
+              <GitBranch size={14} className="text-[#4A7C59]" />
+              <span>Git &amp; GitHub Source Control</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGitDrawerOpen(false)}
+              className="p-1 rounded hover:bg-[#E2DDD3] text-[#6F7169] cursor-pointer"
+              title="Close Source Control"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <GitSourceControlPanel
+              project={project}
+              canWrite={!isViewer}
+              onProjectUpdated={async () => {
+                const updated = await projectsApi.get(projectId);
+                setProject(updated);
+              }}
+              onFilesChanged={async () => {
+                const fileList = await filesApi.list(projectId);
+                setFiles(fileList);
+              }}
+              onStatusSummary={(count, br) => {
+                setGitChangedCount(count);
+                setGitBranchName(br);
+              }}
+            />
+          </div>
+        </aside>
+      )}
     </div>
   );
 };

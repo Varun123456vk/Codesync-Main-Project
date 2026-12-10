@@ -30,6 +30,8 @@ class GitHubConnection(Base):
     github_avatar_url = Column(String(500), nullable=True)
     granted_scopes = Column(String(300), nullable=False, default="")
     private_repo_access = Column(Boolean, nullable=False, default=False)
+    encrypted_access_token = Column(Text, nullable=True)
+    token_updated_at = Column(DateTime(timezone=True), nullable=True)
     last_synced_at = Column(DateTime(timezone=True), nullable=True)
     disconnected_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -81,3 +83,17 @@ class GitHubRepository(Base):
             name="uq_github_repos_user_repo",
         ),
     )
+
+
+class GitHubOAuthState(Base):
+    """Short-lived single-use CSRF state for GitHub OAuth authorization."""
+    __tablename__ = "github_oauth_states"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    supabase_user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    state_token_hash = Column(String(64), unique=True, nullable=False, index=True)
+    scopes = Column(String(300), nullable=False, default="")
+    redirect_to = Column(String(500), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    consumed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

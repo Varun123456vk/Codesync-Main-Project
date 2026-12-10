@@ -14,11 +14,18 @@ import type {
   EmailSendRequest,
   EmailSendResponse,
   FileDiff,
+  GitCommitResponse,
+  GitDiffResponse,
+  GitHubBranch,
   GitHubConnectionStatus,
   GitHubImportProgressResponse,
   GitHubImportResponse,
+  GitHubOAuthAuthorizeResponse,
   GitHubRepository,
   GitHubSyncResponse,
+  GitPullResponse,
+  GitPushResponse,
+  GitStatusResponse,
   Invitation,
   InvitationPreview,
   MemberRole,
@@ -492,6 +499,101 @@ export const githubApi = {
     (
       await apiClient.delete<GitHubConnectionStatus>(
         '/integrations/github/connection'
+      )
+    ).data,
+  oauthAuthorize: async (includePrivate = false, redirectTo?: string) =>
+    (
+      await apiClient.get<GitHubOAuthAuthorizeResponse>(
+        '/integrations/github/oauth/authorize',
+        { params: { include_private: includePrivate, redirect_to: redirectTo } }
+      )
+    ).data,
+  branches: async (owner: string, repo: string) =>
+    (
+      await apiClient.get<GitHubBranch[]>(
+        `/integrations/github/repositories/${owner}/${repo}/branches`
+      )
+    ).data,
+  linkProject: async (
+    projectId: string,
+    payload: { repository_id: string; branch?: string; import_files?: boolean }
+  ) =>
+    (
+      await apiClient.post<Project>(
+        `/integrations/github/projects/${projectId}/link`,
+        payload
+      )
+    ).data,
+  gitStatus: async (projectId: string) =>
+    (
+      await apiClient.get<GitStatusResponse>(
+        `/integrations/github/projects/${projectId}/git/status`
+      )
+    ).data,
+  gitDiff: async (projectId: string, path: string, staged = false) =>
+    (
+      await apiClient.get<GitDiffResponse>(
+        `/integrations/github/projects/${projectId}/git/diff`,
+        { params: { path, staged } }
+      )
+    ).data,
+  gitStage: async (projectId: string, paths: string[]) =>
+    (
+      await apiClient.post<GitStatusResponse>(
+        `/integrations/github/projects/${projectId}/git/stage`,
+        { paths }
+      )
+    ).data,
+  gitUnstage: async (projectId: string, paths: string[]) =>
+    (
+      await apiClient.post<GitStatusResponse>(
+        `/integrations/github/projects/${projectId}/git/unstage`,
+        { paths }
+      )
+    ).data,
+  gitCommit: async (projectId: string, message: string) =>
+    (
+      await apiClient.post<GitCommitResponse>(
+        `/integrations/github/projects/${projectId}/git/commit`,
+        { message }
+      )
+    ).data,
+  gitPush: async (projectId: string) =>
+    (
+      await apiClient.post<GitPushResponse>(
+        `/integrations/github/projects/${projectId}/git/push`
+      )
+    ).data,
+  gitPull: async (projectId: string) =>
+    (
+      await apiClient.post<GitPullResponse>(
+        `/integrations/github/projects/${projectId}/git/pull`
+      )
+    ).data,
+  gitFetch: async (projectId: string) =>
+    (
+      await apiClient.post<GitStatusResponse>(
+        `/integrations/github/projects/${projectId}/git/fetch`
+      )
+    ).data,
+  gitBranches: async (projectId: string) =>
+    (
+      await apiClient.get<GitHubBranch[]>(
+        `/integrations/github/projects/${projectId}/git/branches`
+      )
+    ).data,
+  gitCreateBranch: async (projectId: string, name: string, checkout = true) =>
+    (
+      await apiClient.post<GitHubBranch[]>(
+        `/integrations/github/projects/${projectId}/git/branches`,
+        { name, checkout }
+      )
+    ).data,
+  gitCheckout: async (projectId: string, branch: string) =>
+    (
+      await apiClient.post<GitStatusResponse>(
+        `/integrations/github/projects/${projectId}/git/checkout`,
+        { branch }
       )
     ).data,
 };

@@ -85,3 +85,93 @@ class GitHubImportProgressResponse(BaseModel):
     skipped_files_count: int = 0
     error: Optional[str] = None
     result: Optional[GitHubImportResponse] = None
+
+
+class GitHubOAuthAuthorizeResponse(BaseModel):
+    authorize_url: str
+    configured: bool = True
+
+
+class GitHubBranchResponse(BaseModel):
+    name: str
+    is_default: bool = False
+    protected: bool = False
+    commit_sha: Optional[str] = None
+
+
+class GitHubLinkProjectRequest(BaseModel):
+    repository_id: str
+    branch: Optional[str] = Field(default=None, max_length=120)
+    import_files: bool = False
+
+
+class GitStatusFile(BaseModel):
+    path: str
+    status: str  # modified | added | deleted | renamed | untracked | conflicted
+    staged: bool = False
+
+
+class GitCollaboratorWarning(BaseModel):
+    user_id: str
+    name: str
+    active_file: str = ""
+
+
+class GitStatusResponse(BaseModel):
+    linked: bool
+    repository_full_name: Optional[str] = None
+    branch: Optional[str] = None
+    ahead: int = 0
+    behind: int = 0
+    has_conflicts: bool = False
+    files: List[GitStatusFile] = []
+    active_collaborators: List[GitCollaboratorWarning] = []
+    warning: Optional[str] = None
+
+
+class GitDiffResponse(BaseModel):
+    path: str
+    staged: bool = False
+    diff: str = ""
+
+
+class GitPathsRequest(BaseModel):
+    paths: List[str] = Field(default_factory=list)
+
+
+class GitCommitRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=500)
+
+
+class GitCommitResponse(BaseModel):
+    commit_sha: str
+    message: str
+    author_name: str
+    author_email: str
+    committed_files_count: int = 0
+
+
+class GitPushResponse(BaseModel):
+    pushed: bool
+    branch: str
+    remote: str = "origin"
+    summary: str
+    rejected_reason: Optional[str] = None
+
+
+class GitPullResponse(BaseModel):
+    pulled: bool
+    branch: str
+    summary: str
+    updated_files_count: int = 0
+    has_conflicts: bool = False
+    conflict_files: List[str] = []
+
+
+class GitBranchCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    checkout: bool = True
+
+
+class GitCheckoutRequest(BaseModel):
+    branch: str = Field(..., min_length=1, max_length=120)

@@ -47,6 +47,7 @@ export interface Project {
   source_type?: 'manual' | 'github';
   github_repository_id?: number | null;
   github_full_name?: string | null;
+  github_branch?: string | null;
   imported_commit_sha?: string | null;
   user_role?: MemberRole;
   collaborators: CollaboratorBrief[];
@@ -372,6 +373,73 @@ export interface GitHubImportProgressResponse {
   skipped_files_count: number;
   error?: string | null;
   result?: GitHubImportResponse | null;
+}
+
+export interface GitHubOAuthAuthorizeResponse {
+  authorize_url: string;
+  configured: boolean;
+}
+
+export interface GitHubBranch {
+  name: string;
+  is_default: boolean;
+  protected: boolean;
+  commit_sha?: string | null;
+}
+
+export interface GitStatusFile {
+  path: string;
+  status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflicted';
+  staged: boolean;
+}
+
+export interface GitCollaboratorWarning {
+  user_id: string;
+  name: string;
+  active_file: string;
+}
+
+export interface GitStatusResponse {
+  linked: boolean;
+  repository_full_name?: string | null;
+  branch?: string | null;
+  ahead: number;
+  behind: number;
+  has_conflicts: boolean;
+  files: GitStatusFile[];
+  active_collaborators: GitCollaboratorWarning[];
+  warning?: string | null;
+}
+
+export interface GitDiffResponse {
+  path: string;
+  staged: boolean;
+  diff: string;
+}
+
+export interface GitCommitResponse {
+  commit_sha: string;
+  message: string;
+  author_name: string;
+  author_email: string;
+  committed_files_count: number;
+}
+
+export interface GitPushResponse {
+  pushed: boolean;
+  branch: string;
+  remote: string;
+  summary: string;
+  rejected_reason?: string | null;
+}
+
+export interface GitPullResponse {
+  pulled: boolean;
+  branch: string;
+  summary: string;
+  updated_files_count: number;
+  has_conflicts: boolean;
+  conflict_files: string[];
 }
 
 export interface CdpVariableNode {

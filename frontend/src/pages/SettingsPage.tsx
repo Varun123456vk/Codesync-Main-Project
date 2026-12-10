@@ -16,6 +16,7 @@ import { authApi } from '../services/api';
 import { WorkspaceShell } from '../components/layout/WorkspaceShell';
 import { ErrorState, InlineLoader } from '../components/common/LoadingStates';
 import { EmailIntegrationSettings } from '../components/integrations/EmailIntegrationSettings';
+import { GitHubIntegrationSettings } from '../components/github/GitHubIntegrationSettings';
 import {
   Avatar,
   PrimaryButton,
@@ -29,7 +30,10 @@ export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab =
-    searchParams.get('tab') === 'integrations' || searchParams.has('email_oauth')
+    searchParams.get('tab') === 'integrations' ||
+    searchParams.has('email_oauth') ||
+    searchParams.has('github_oauth') ||
+    searchParams.has('github_error')
       ? 'integrations'
       : 'account';
   const [activeTab, setActiveTab] = useState<'account' | 'integrations'>(initialTab);
@@ -181,12 +185,13 @@ export const SettingsPage: React.FC = () => {
           }`}
         >
           <Mail size={14} />
-          <span>Integrations &rarr; Email Accounts</span>
+          <span>Integrations &rarr; GitHub &amp; Email</span>
         </button>
       </div>
 
       {activeTab === 'integrations' ? (
-        <div className="mt-6">
+        <div className="mt-6 space-y-6">
+          <GitHubIntegrationSettings />
           <EmailIntegrationSettings />
         </div>
       ) : (

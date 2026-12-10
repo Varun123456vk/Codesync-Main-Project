@@ -43,6 +43,11 @@ class Settings(BaseSettings):
     MICROSOFT_REDIRECT_URI: str = ""
     EMAIL_TOKEN_ENCRYPTION_KEY: str = ""
 
+    # GitHub OAuth 2.0 Integration (Backend Only)
+    GITHUB_CLIENT_ID: str = ""
+    GITHUB_CLIENT_SECRET: str = ""
+    GITHUB_REDIRECT_URI: str = ""
+
     # Execution
     EXECUTION_TIMEOUT_SECONDS: int = 10
     EXECUTION_MODE: str = "development"
@@ -91,6 +96,10 @@ class Settings(BaseSettings):
     @property
     def effective_microsoft_redirect_uri(self) -> str:
         return self.MICROSOFT_REDIRECT_URI or f"{self.effective_backend_url}/api/integrations/email/outlook/callback"
+
+    @property
+    def effective_github_redirect_uri(self) -> str:
+        return self.GITHUB_REDIRECT_URI or f"{self.effective_backend_url}/api/integrations/github/oauth/callback"
 
     @property
     def effective_smtp_username(self) -> str:

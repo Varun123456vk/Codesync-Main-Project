@@ -26,6 +26,7 @@ class Project(Base):
     source_type = Column(String(20), nullable=False, default="manual", server_default="manual")
     github_repository_id = Column(BigInteger, nullable=True, index=True)
     github_full_name = Column(String(320), nullable=True)
+    github_branch = Column(String(120), nullable=True)
     imported_commit_sha = Column(String(64), nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(

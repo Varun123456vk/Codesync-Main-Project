@@ -79,6 +79,7 @@ class ProjectResponse(BaseModel):
     source_type: str = "manual"
     github_repository_id: Optional[int] = None
     github_full_name: Optional[str] = None
+    github_branch: Optional[str] = None
     imported_commit_sha: Optional[str] = None
     user_role: Optional[MemberRole] = None
     collaborators: List[CollaboratorBrief] = []
