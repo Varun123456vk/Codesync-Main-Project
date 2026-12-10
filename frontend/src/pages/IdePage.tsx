@@ -1171,10 +1171,17 @@ export const IdePage: React.FC = () => {
     runWsRef.current?.close();
     runWsRef.current = null;
 
-    if (detected.previewable) {
-      const htmlFiles = files.filter(
-        (f) => f.file_type !== 'folder' && (f.path.toLowerCase().endsWith('.html') || f.path.toLowerCase().endsWith('.htm'))
-      );
+    const htmlFiles = files.filter(
+      (f) => f.file_type !== 'folder' && (f.path.toLowerCase().endsWith('.html') || f.path.toLowerCase().endsWith('.htm'))
+    );
+    const targetBody = targetFile?.content || '';
+    const isBrowserDomScript =
+      (targetPath.toLowerCase().endsWith('.js') || targetPath.toLowerCase().endsWith('.mjs')) &&
+      htmlFiles.length > 0 &&
+      (/\b(document|window|localStorage|sessionStorage)\b|DOMContentLoaded/.test(targetBody) &&
+        !/\b(require\(|process\.|module\.exports|__dirname|__filename)\b/.test(targetBody));
+
+    if (detected.previewable || isBrowserDomScript) {
       const chosenHtml =
         targetPath.toLowerCase().endsWith('.html') || targetPath.toLowerCase().endsWith('.htm')
           ? targetPath
@@ -1185,7 +1192,10 @@ export const IdePage: React.FC = () => {
       setPreviewNonce((n) => n + 1);
       setBottomTab('preview');
       setBottomCollapsed(false);
-      if (!chosenHtml) {
+      if (isBrowserDomScript && chosenHtml) {
+        setToast(`Browser DOM script detected — opened Web Preview (${chosenHtml}).`);
+        setTimeout(() => setToast(null), 3200);
+      } else if (!chosenHtml) {
         setToast('Open or create an index.html file to preview web/React assets.');
         setTimeout(() => setToast(null), 3500);
       }
