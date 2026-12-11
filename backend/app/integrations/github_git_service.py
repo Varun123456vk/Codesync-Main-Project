@@ -31,6 +31,7 @@ from app.models.file import (
 )
 from app.models.github import GitHubRepository
 from app.models.project import Project
+from app.models.revision import SourceRevisionEvent
 from app.models.user import MemberRole, ProjectMember, User
 from app.schemas.github import (
     GitHubBranchResponse as GitBranchResponse,
@@ -101,10 +102,10 @@ async def _require_project_access(
     mem = mem_res.scalar_one_or_none()
     if not mem:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You do not have access to this project.")
-    if require_write and mem.role == MemberRole.VIEWER:
+    if require_write and mem.role != MemberRole.OWNER:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Viewers cannot perform Git write or branch mutation operations.",
+            detail="Only the Project Owner can commit and push changes to GitHub.",
         )
     return project
 
@@ -387,6 +388,21 @@ async def get_git_status(project_id: UUID, current_user: User, db: AsyncSession)
             behind, ahead = int(parts[0]), int(parts[1])
 
     collabs = _active_collaborator_warnings(project_id, current_user)
+    contrib_res = await db.execute(
+        select(User.full_name, User.username, User.email)
+        .join(SourceRevisionEvent, SourceRevisionEvent.updated_by == User.id)
+        .where(SourceRevisionEvent.project_id == project_id)
+        .order_by(SourceRevisionEvent.created_at.desc())
+        .limit(12)
+    )
+    recent_contributors: List[str] = []
+    for full_name, username, email in contrib_res.all():
+        label = (full_name or username or email or "").strip()
+        if label and label not in recent_contributors:
+            recent_contributors.append(label)
+        if len(recent_contributors) >= 5:
+            break
+
     warning = (
         f"{len(collabs)} collaborator(s) currently active in this workspace. Review live edits before committing."
         if collabs
@@ -401,6 +417,7 @@ async def get_git_status(project_id: UUID, current_user: User, db: AsyncSession)
         has_conflicts=has_conflicts,
         files=files,
         active_collaborators=collabs,
+        recent_contributors=recent_contributors,
         warning=warning,
     )
 
@@ -442,6 +459,15 @@ async def stage_git_paths(project_id: UUID, paths: List[str], current_user: User
             rc, _, err = await _run_git(repo_dir, ["add", "-A"])
         if rc != 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"git add failed: {err.strip()}")
+    await record_activity(
+        db=db,
+        project_id=project.id,
+        actor_user_id=current_user.id,
+        event_type="git_stage",
+        description=f"{current_user.name} staged {len(paths) if paths else 'all'} change(s)",
+        meta={"paths": paths},
+    )
+    await db.commit()
     return await get_git_status(project_id, current_user, db)
 
 
@@ -457,6 +483,15 @@ async def unstage_git_paths(project_id: UUID, paths: List[str], current_user: Us
         rc, _, err = await _run_git(repo_dir, args)
         if rc != 0 and "did not match" not in err:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"git unstage failed: {err.strip()}")
+    await record_activity(
+        db=db,
+        project_id=project.id,
+        actor_user_id=current_user.id,
+        event_type="git_unstage",
+        description=f"{current_user.name} unstaged {len(paths) if paths else 'all'} change(s)",
+        meta={"paths": paths},
+    )
+    await db.commit()
     return await get_git_status(project_id, current_user, db)
 
 
@@ -531,6 +566,15 @@ async def push_git_changes(project_id: UUID, current_user: User, db: AsyncSessio
                     detail="GitHub authentication or repository permission rejected push. Reconnect GitHub with repo scope.",
                 )
             if "non-fast-forward" in lower or "rejected" in lower or "fetch first" in lower:
+                await record_activity(
+                    db=db,
+                    project_id=project.id,
+                    actor_user_id=current_user.id,
+                    event_type="git_push_rejected",
+                    description=f"Git push by {current_user.name} rejected (non-fast-forward) on '{branch}'",
+                    meta={"branch": branch, "result": "rejected_non_fast_forward"},
+                )
+                await db.commit()
                 return GitPushResponse(
                     pushed=False,
                     branch=branch,
@@ -651,6 +695,15 @@ async def create_branch(
         if checkout:
             project.github_branch = clean_name
             await db.commit()
+    await record_activity(
+        db=db,
+        project_id=project.id,
+        actor_user_id=current_user.id,
+        event_type="git_branch_create",
+        description=f"{current_user.name} created branch '{clean_name}'",
+        meta={"branch": clean_name, "checkout": checkout},
+    )
+    await db.commit()
     return await list_local_branches(project_id, current_user, db)
 
 
@@ -667,4 +720,13 @@ async def checkout_branch(project_id: UUID, branch: str, current_user: User, db:
         project.github_branch = clean_branch
         await _sync_workdir_back_to_db(project, repo_dir, current_user, db)
         await db.commit()
+    await record_activity(
+        db=db,
+        project_id=project.id,
+        actor_user_id=current_user.id,
+        event_type="git_checkout",
+        description=f"{current_user.name} switched branch to '{clean_branch}'",
+        meta={"branch": clean_branch},
+    )
+    await db.commit()
     return await get_git_status(project_id, current_user, db)

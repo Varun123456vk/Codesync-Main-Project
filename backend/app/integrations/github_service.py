@@ -1264,10 +1264,10 @@ async def link_project_to_github_repo(
             )
         )
         mem = mem_res.scalar_one_or_none()
-        if not mem or mem.role == MemberRole.VIEWER:
+        if not mem or mem.role != MemberRole.OWNER:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only project Owners, Admins, or Editors can link a GitHub repository.",
+                detail="Only the Project Owner can commit and push changes to GitHub.",
             )
 
     repo_record = await _resolve_repo_record(repository_id, current_user, db)
@@ -1336,6 +1336,49 @@ async def link_project_to_github_repo(
         event_type="github_linked",
         description=f"{current_user.name} linked GitHub repository {repo_record.full_name} ({selected_branch})",
         meta={"repository": repo_record.full_name, "branch": selected_branch},
+    )
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def unlink_project_github_repo(
+    project_id: UUID,
+    current_user: User,
+    db: AsyncSession,
+) -> Project:
+    """Disconnect a project from its linked GitHub repository (Owner-only)."""
+    proj_res = await db.execute(select(Project).where(Project.id == project_id))
+    project = proj_res.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+
+    if project.owner_id != current_user.id:
+        mem_res = await db.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project_id,
+                ProjectMember.user_id == current_user.id,
+            )
+        )
+        mem = mem_res.scalar_one_or_none()
+        if not mem or mem.role != MemberRole.OWNER:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the Project Owner can commit and push changes to GitHub.",
+            )
+
+    prev_repo = project.github_full_name
+    project.github_repository_id = None
+    project.github_full_name = None
+    project.github_branch = None
+
+    await record_activity(
+        db=db,
+        project_id=project.id,
+        actor_user_id=current_user.id,
+        event_type="github_unlinked",
+        description=f"{current_user.name} disconnected GitHub repository {prev_repo or ''}".strip(),
+        meta={"previous_repository": prev_repo},
     )
     await db.commit()
     await db.refresh(project)

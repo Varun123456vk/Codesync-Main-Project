@@ -524,6 +524,12 @@ export const githubApi = {
         payload
       )
     ).data,
+  unlinkProject: async (projectId: string) =>
+    (
+      await apiClient.post<Project>(
+        `/integrations/github/projects/${projectId}/unlink`
+      )
+    ).data,
   gitStatus: async (projectId: string) =>
     (
       await apiClient.get<GitStatusResponse>(

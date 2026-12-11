@@ -408,6 +408,7 @@ export interface GitStatusResponse {
   has_conflicts: boolean;
   files: GitStatusFile[];
   active_collaborators: GitCollaboratorWarning[];
+  recent_contributors?: string[];
   warning?: string | null;
 }
 

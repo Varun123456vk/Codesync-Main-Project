@@ -36,6 +36,7 @@ from app.integrations.github_service import (
     list_user_github_repositories,
     start_github_import_job,
     sync_user_github_repositories,
+    unlink_project_github_repo,
 )
 from app.models.user import User
 from app.schemas.github import (
@@ -272,6 +273,21 @@ async def link_project_repository(
         repository_id=payload.repository_id,
         branch=payload.branch,
         import_files=payload.import_files,
+        current_user=current_user,
+        db=db,
+    )
+    return await _serialize_project(project, db, current_user.id)
+
+
+@router.post("/projects/{project_id}/unlink", response_model=ProjectResponse)
+async def unlink_project_repository(
+    project_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Disconnect a project from its linked GitHub repository (Owner-only)."""
+    project = await unlink_project_github_repo(
+        project_id=project_id,
         current_user=current_user,
         db=db,
     )

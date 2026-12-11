@@ -9,9 +9,11 @@ import {
   GitBranch,
   GitCommitHorizontal,
   Link2,
+  Lock,
   Minus,
   Plus,
   RefreshCw,
+  Unlink,
 } from 'lucide-react';
 import { githubApi } from '../../services/api';
 import type {
@@ -26,7 +28,7 @@ import { Modal, PrimaryButton, SecondaryButton } from '../common/TerraUI';
 
 interface GitSourceControlPanelProps {
   project: Project;
-  canWrite: boolean;
+  isOwner: boolean;
   onProjectUpdated?: () => Promise<void> | void;
   onFilesChanged?: () => Promise<void> | void;
   onStatusSummary?: (changedCount: number, branch: string | null) => void;
@@ -43,7 +45,7 @@ const BADGE_MAP: Record<string, { label: string; cls: string }> = {
 
 export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
   project,
-  canWrite,
+  isOwner,
   onProjectUpdated,
   onFilesChanged,
   onStatusSummary,
@@ -135,6 +137,10 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
 
   const handleLinkRepo = () =>
     runAction('Linking repository', async () => {
+      if (!isOwner) {
+        setError('Only the Project Owner can commit and push changes to GitHub.');
+        return;
+      }
       if (!selectedRepoId) return;
       await githubApi.linkProject(project.id, {
         repository_id: selectedRepoId,
@@ -144,6 +150,18 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
       setFeedback(`Linked to GitHub (${selectedBranch}).`);
       await onProjectUpdated?.();
       if (importOnLink) await onFilesChanged?.();
+      await refreshGitState();
+    });
+
+  const handleUnlinkRepo = () =>
+    runAction('Disconnecting repository', async () => {
+      if (!isOwner) {
+        setError('Only the Project Owner can commit and push changes to GitHub.');
+        return;
+      }
+      await githubApi.unlinkProject(project.id);
+      setFeedback('Disconnected GitHub repository from this project.');
+      await onProjectUpdated?.();
       await refreshGitState();
     });
 
@@ -252,7 +270,7 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
           >
             <Eye size={13} />
           </button>
-          {canWrite && (
+          {isOwner && (
             <button
               type="button"
               onClick={() => void (isStaged ? handleUnstage([file.path]) : handleStage([file.path]))}
@@ -303,11 +321,27 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
         </div>
       )}
 
+      {/* Owner-Only Restriction Banner for Collaborators */}
+      {!isOwner && (
+        <div className="p-2.5 rounded-[10px] bg-[#FAF6F0] border border-[#E6DED1] text-[#5C5E56] text-[12px] flex items-start gap-2">
+          <Lock size={14} className="shrink-0 mt-0.5 text-[#8D6826]" />
+          <span>Only the Project Owner can commit and push changes to GitHub.</span>
+        </div>
+      )}
+
       {/* Collaborator Active Warning */}
       {gitStatus?.warning && (
         <div className="p-2.5 rounded-[10px] bg-[#FCF4E1] border border-[#EBD6A7] text-[#8D6826] text-[12px] flex items-start gap-2">
           <AlertTriangle size={14} className="shrink-0 mt-0.5" />
           <span>{gitStatus.warning}</span>
+        </div>
+      )}
+
+      {/* Recent Contributors Attribution */}
+      {gitStatus?.recent_contributors && gitStatus.recent_contributors.length > 0 && (
+        <div className="px-2.5 py-1.5 rounded-[8px] bg-[#FAF6F0] border border-[#EDE6DA] text-[11.5px] text-[#6F7169]">
+          <span className="font-medium text-[#242821]">Contributors: </span>
+          {gitStatus.recent_contributors.join(', ')}
         </div>
       )}
 
@@ -363,7 +397,7 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
                 />
                 <span>Import branch files into this project</span>
               </label>
-              {canWrite && (
+              {isOwner && (
                 <PrimaryButton
                   type="button"
                   onClick={() => void handleLinkRepo()}
@@ -387,7 +421,7 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
             <select
               value={gitStatus?.branch || 'main'}
               onChange={(e) => void handleCheckout(e.target.value)}
-              disabled={!canWrite || Boolean(busyAction)}
+              disabled={!isOwner || Boolean(busyAction)}
               className="w-full bg-white border border-[#E6DED1] rounded-[8px] px-2 py-1 text-[12px] font-mono-code"
             >
               {branches.map((b) => (
@@ -397,7 +431,7 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
               ))}
             </select>
           </div>
-          {canWrite && (
+          {isOwner && (
             <button
               type="button"
               onClick={() => setShowNewBranch((v) => !v)}
@@ -409,7 +443,7 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
           )}
         </div>
 
-        {showNewBranch && canWrite && (
+        {showNewBranch && isOwner && (
           <div className="flex items-center gap-1.5 pt-1">
             <input
               type="text"
@@ -424,7 +458,7 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
           </div>
         )}
 
-        {gitStatus?.linked && (
+        {gitStatus?.linked && isOwner && (
           <div className="flex items-center gap-1.5 pt-1">
             <SecondaryButton
               type="button"
@@ -438,7 +472,7 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
             <SecondaryButton
               type="button"
               onClick={() => void handlePull()}
-              disabled={!canWrite || Boolean(busyAction)}
+              disabled={Boolean(busyAction)}
               className="flex-1 justify-center text-[11.5px]! py-1.5!"
             >
               <ArrowDownToLine size={12} />
@@ -447,7 +481,7 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
             <PrimaryButton
               type="button"
               onClick={() => void handlePush()}
-              disabled={!canWrite || Boolean(busyAction)}
+              disabled={Boolean(busyAction)}
               className="flex-1 justify-center text-[11.5px]! py-1.5!"
             >
               <ArrowUpFromLine size={12} />
@@ -455,10 +489,23 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
             </PrimaryButton>
           </div>
         )}
+        {gitStatus?.linked && isOwner && (
+          <div className="flex justify-end pt-1">
+            <button
+              type="button"
+              onClick={() => void handleUnlinkRepo()}
+              disabled={Boolean(busyAction)}
+              className="inline-flex items-center gap-1 text-[11px] text-[#C84C45] hover:underline cursor-pointer"
+            >
+              <Unlink size={11} />
+              <span>Disconnect Repo</span>
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Commit Box */}
-      {canWrite && (
+      {/* Commit Box (Owner Only) */}
+      {isOwner && (
         <div className="space-y-2">
           <textarea
             value={commitMessage}
@@ -485,7 +532,7 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
       <div className="space-y-1">
         <div className="flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-wider text-[#6F7169]">
           <span>Staged Changes ({stagedFiles.length})</span>
-          {canWrite && stagedFiles.length > 0 && (
+          {isOwner && stagedFiles.length > 0 && (
             <button
               type="button"
               onClick={() => void handleUnstage([])}
@@ -506,7 +553,7 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
       <div className="space-y-1">
         <div className="flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-wider text-[#6F7169]">
           <span>Changes ({unstagedFiles.length})</span>
-          {canWrite && unstagedFiles.length > 0 && (
+          {isOwner && unstagedFiles.length > 0 && (
             <button
               type="button"
               onClick={() => void handleStage([])}

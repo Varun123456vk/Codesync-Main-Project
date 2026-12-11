@@ -33,12 +33,14 @@ from app.integrations.github_service import (
     disconnect_github_account,
     get_github_connection_status,
     get_user_github_token,
+    link_project_to_github_repo,
     list_user_github_repositories,
     sync_user_github_repositories,
+    unlink_project_github_repo,
 )
 from app.models.file import ProjectFile, compute_sha256
 from app.models.project import Project
-from app.models.user import User
+from app.models.user import MemberRole, ProjectMember, User
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -265,4 +267,116 @@ async def test_real_git_status_stage_unstage_commit_push_conflict_and_branches(t
         # Cleanup DB records
         await db.delete(proj)
         await db.delete(user)
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_owner_only_git_permissions_all_roles(tmp_path: Path, monkeypatch):
+    """
+    Section 7 Role-Based Permission Verification:
+    - Owner: can stage, unstage, commit, push, pull, create/switch branch, link/unlink repo
+    - Admin, Editor, Viewer: can view status, diff, and branches, but get HTTP 403 on all write/GitHub ops
+    """
+    import app.integrations.github_git_service as ggs
+
+    monkeypatch.setattr(ggs, "GIT_WORKSPACES_ROOT", tmp_path / "git_ws_rbac")
+    bare_remote = tmp_path / "remote_rbac.git"
+    bare_remote.mkdir()
+    _git(bare_remote, "init", "--bare", "-b", "main")
+
+    seed = tmp_path / "seed_rbac"
+    _git(tmp_path, "clone", str(bare_remote), str(seed))
+    _git(seed, "config", "user.name", "Seed")
+    _git(seed, "config", "user.email", "seed@example.com")
+    (seed / "main.py").write_text("print('init')\n", encoding="utf-8")
+    _git(seed, "add", "main.py")
+    _git(seed, "commit", "-m", "init")
+    _git(seed, "push", "-u", "origin", "main")
+
+    owner_id, admin_id, editor_id, viewer_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    pid = uuid.uuid4()
+
+    async with AsyncSessionLocal() as db:
+        owner = User(id=owner_id, supabase_user_id=uuid.uuid4(), full_name="Owner User", email=f"own_{owner_id.hex[:6]}@example.com", username=f"own_{owner_id.hex[:6]}")
+        admin = User(id=admin_id, supabase_user_id=uuid.uuid4(), full_name="Admin User", email=f"adm_{admin_id.hex[:6]}@example.com", username=f"adm_{admin_id.hex[:6]}")
+        editor = User(id=editor_id, supabase_user_id=uuid.uuid4(), full_name="Editor User", email=f"edt_{editor_id.hex[:6]}@example.com", username=f"edt_{editor_id.hex[:6]}")
+        viewer = User(id=viewer_id, supabase_user_id=uuid.uuid4(), full_name="Viewer User", email=f"vw_{viewer_id.hex[:6]}@example.com", username=f"vw_{viewer_id.hex[:6]}")
+        proj = Project(
+            id=pid,
+            name="RBAC Git Project",
+            owner_id=owner_id,
+            visibility="shared",
+            programming_language="Python",
+            github_full_name="owner/rbac-repo",
+            github_branch="main",
+        )
+        pf = ProjectFile(
+            project_id=pid,
+            name="main.py",
+            path="main.py",
+            parent_dir="",
+            file_type="text",
+            language="python",
+            content="print('edited_by_collab')\n",
+            file_size=25,
+            revision=2,
+            content_hash=compute_sha256("print('edited_by_collab')\n"),
+        )
+        db.add_all([
+            owner, admin, editor, viewer, proj, pf,
+            ProjectMember(project_id=pid, user_id=admin_id, role=MemberRole.ADMIN),
+            ProjectMember(project_id=pid, user_id=editor_id, role=MemberRole.EDITOR),
+            ProjectMember(project_id=pid, user_id=viewer_id, role=MemberRole.VIEWER),
+        ])
+        await db.commit()
+
+        ws_dir = tmp_path / "git_ws_rbac" / str(pid)
+        ws_dir.parent.mkdir(parents=True, exist_ok=True)
+        _git(ws_dir.parent, "clone", str(bare_remote), str(ws_dir))
+
+        async def _fake_ensure(project, cur_user, session, *, require_remote=False):
+            return ws_dir, "local-test-token"
+
+        monkeypatch.setattr(ggs, "_ensure_repo_initialized", _fake_ensure)
+
+        # All non-owner roles (Admin, Editor, Viewer) can READ status, diff, branches
+        # and MUST receive HTTP 403 on stage, unstage, commit, push, pull, create_branch, checkout, link, unlink
+        for non_owner in (admin, editor, viewer):
+            st_ro = await get_git_status(pid, non_owner, db)
+            assert st_ro.branch == "main"
+            diff_ro = await get_git_diff(pid, "main.py", False, non_owner, db)
+            assert "+print('edited_by_collab')" in diff_ro.diff
+            br_ro = await list_local_branches(pid, non_owner, db)
+            assert any(b.name == "main" for b in br_ro)
+
+            for coro in (
+                stage_git_paths(pid, ["main.py"], non_owner, db),
+                unstage_git_paths(pid, ["main.py"], non_owner, db),
+                commit_git_changes(pid, "blocked commit", non_owner, db),
+                push_git_changes(pid, non_owner, db),
+                pull_git_changes(pid, non_owner, db),
+                create_branch(pid, "blocked-branch", True, non_owner, db),
+                checkout_branch(pid, "main", non_owner, db),
+                link_project_to_github_repo(pid, "fake-repo-id", "main", False, non_owner, db),
+                unlink_project_github_repo(pid, non_owner, db),
+            ):
+                with pytest.raises(HTTPException) as exc:
+                    await coro
+                assert exc.value.status_code == 403
+                assert "Only the Project Owner" in str(exc.value.detail)
+
+        # Owner succeeds on stage -> commit -> push -> unlink
+        await stage_git_paths(pid, ["main.py"], owner, db)
+        c_ok = await commit_git_changes(pid, "owner commit", owner, db)
+        assert c_ok.committed_files_count == 1
+        p_ok = await push_git_changes(pid, owner, db)
+        assert p_ok.pushed is True
+        unlinked = await unlink_project_github_repo(pid, owner, db)
+        assert unlinked.github_full_name is None
+
+        await db.delete(proj)
+        await db.delete(owner)
+        await db.delete(admin)
+        await db.delete(editor)
+        await db.delete(viewer)
         await db.commit()

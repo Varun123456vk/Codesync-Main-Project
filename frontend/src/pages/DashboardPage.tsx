@@ -593,7 +593,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
       {/* Statistics Cards */}
       <section
         aria-busy={loading || undefined}
-        className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4"
+        className="mt-5 grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3.5"
       >
         {loading && projects.length === 0 ? (
           [1, 2, 3, 4, 5].map((n) => (
@@ -663,7 +663,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
       )}
 
       {/* Main Grid + Right Sidebar */}
-      <div className="mt-6 grid grid-cols-1 xl:grid-cols-[1fr_320px] gap-6 items-start">
+      <div className="mt-6 grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_310px] gap-6 items-start">
         <div className="space-y-4">
           {incomingInvites.length > 0 && (
             <div className="rounded-[14px] bg-[#FAF6F0] border border-[#DFD6C5] p-4 space-y-2.5">
@@ -917,7 +917,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
             <div
               className={
                 viewMode === 'grid'
-                  ? 'grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-4'
+                  ? 'grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-5'
                   : 'space-y-3'
               }
             >
@@ -929,19 +929,19 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                     startNavigation();
                     navigate(`/projects/${project.id}/ide`);
                   }}
-                  className="relative group bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card) hover:border-[#78A886] transition-all cursor-pointer terra-pressable flex flex-col justify-between"
+                  className="relative group bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card) hover:border-[#78A886] transition-all cursor-pointer terra-pressable flex flex-col justify-between min-h-[218px] h-full min-w-0"
                 >
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-start gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
                         <div className="w-10 h-10 rounded-[11px] bg-[#E8F3EB] text-[#4A7C59] flex items-center justify-center shrink-0">
                           {renderProjectIcon(project.icon)}
                         </div>
-                        <div>
-                          <h3 className="text-[15.5px] font-semibold text-[#242821] group-hover:text-[#4A7C59] transition-colors leading-snug">
+                        <div className="min-w-0">
+                          <h3 className="text-[15.5px] font-semibold text-[#242821] group-hover:text-[#4A7C59] transition-colors leading-snug truncate">
                             {project.name}
                           </h3>
-                          <div className="mt-1 flex items-center gap-2 text-[11.5px] text-[#6F7169] flex-wrap">
+                          <div className="mt-1 flex items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[#6F7169] flex-wrap">
                             <span className="inline-flex items-center gap-1 capitalize">
                               {project.visibility === 'private' ? (
                                 <Lock size={11} />
@@ -953,14 +953,14 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                             {!isOwnedProject(project) && project.owner_name && (
                               <>
                                 <span>•</span>
-                                <span>Owner: {project.owner_name}</span>
+                                <span className="truncate max-w-[120px]">Owner: {project.owner_name}</span>
                               </>
                             )}
                             {project.user_role && (
                               <>
                                 <span>•</span>
                                 <span className="capitalize font-medium text-[#4A7C59]">
-                                  Role: {project.user_role}
+                                  {project.user_role}
                                 </span>
                               </>
                             )}
@@ -975,7 +975,7 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                       </div>
 
                       <div
-                        className="relative"
+                        className="relative shrink-0"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <button
@@ -1054,14 +1054,14 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                       </div>
                     </div>
 
-                    <p className="mt-3 text-[13px] text-[#6F7169] line-clamp-2 leading-relaxed">
+                    <p className="mt-3 text-[13px] text-[#6F7169] line-clamp-2 min-h-[42px] leading-relaxed">
                       {project.description ||
                         'Real-time collaborative workspace with synchronized debugging.'}
                     </p>
                   </div>
 
-                  <div className="mt-4 pt-3 border-t border-[#F0ECE4] flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                  <div className="mt-4 pt-3 border-t border-[#F0ECE4] space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <StatusBadge
                         tone={
                           project.programming_language
@@ -1093,18 +1093,21 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
                         </StatusBadge>
                       )}
                     </div>
-                    <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                    <div
+                      className="flex items-center justify-between gap-2 pt-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <AvatarGroup items={project.collaborators} max={3} />
                       {canInviteCollaborator(project) && (
                         <button
                           type="button"
                           onClick={() => setInviteProject(project)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[8px] border border-[#E6DED1] bg-[#FAF6F0] hover:bg-[#E8F3EB] hover:border-[#78A886] text-[11.5px] font-medium text-[#2F5B3D] transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] border border-[#E6DED1] bg-[#FAF6F0] hover:bg-[#E8F3EB] hover:border-[#78A886] text-[11.5px] font-medium text-[#2F5B3D] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                         >
                           <UserPlus size={12} />
                           <span>Invite Collaborator</span>
                         </button>
                       )}
-                      <AvatarGroup items={project.collaborators} max={3} />
                     </div>
                   </div>
                 </div>
@@ -1149,9 +1152,9 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
         </div>
 
         {/* Right Column: Recent Activity & Workspace Info */}
-        <aside className="space-y-5">
+        <aside className="space-y-5 xl:sticky xl:top-20 min-w-0">
           <div className="bg-white rounded-[16px] border border-[#E6DED1] p-5 shadow-(--shadow-card)">
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center justify-between mb-3.5">
               <div className="flex items-center gap-2 font-semibold text-[15px] text-[#242821]">
                 <Clock size={16} className="text-[#4A7C59]" />
                 <span>Recent Activity</span>
@@ -1170,7 +1173,10 @@ export const DashboardPage: React.FC<{ openCreateByDefault?: boolean }> = ({
               </button>
             </div>
 
-            <div className="space-y-2 border-l-2 border-[#E6DED1] pl-3 ml-1.5" aria-busy={loading || undefined}>
+            <div
+              className="space-y-2.5 border-l-2 border-[#E6DED1] pl-3 ml-1.5 max-h-[380px] overflow-y-auto pr-1"
+              aria-busy={loading || undefined}
+            >
               {loading && activityEvents.length === 0 ? (
                 [1, 2, 3].map((n) => <SkeletonAvatar key={n} />)
               ) : activityEvents.length === 0 ? (

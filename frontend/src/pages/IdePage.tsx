@@ -3152,7 +3152,7 @@ export const IdePage: React.FC = () => {
           <div className="flex-1 min-h-0 overflow-hidden">
             <GitSourceControlPanel
               project={project}
-              canWrite={!isViewer}
+              isOwner={project.owner_id === user?.id || project.user_role === 'owner'}
               onProjectUpdated={async () => {
                 const updated = await projectsApi.get(projectId);
                 setProject(updated);

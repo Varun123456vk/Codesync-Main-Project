@@ -126,6 +126,7 @@ class GitStatusResponse(BaseModel):
     has_conflicts: bool = False
     files: List[GitStatusFile] = []
     active_collaborators: List[GitCollaboratorWarning] = []
+    recent_contributors: List[str] = []
     warning: Optional[str] = None
 
 
