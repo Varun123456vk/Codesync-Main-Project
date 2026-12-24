@@ -4,7 +4,7 @@ FastAPI routes and WebSocket endpoint for CodeSync's Gemini AI Development Agent
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
@@ -16,6 +16,10 @@ from app.ai.agent import (
     apply_proposal_decision,
     create_ai_task,
     get_ai_task,
+    pause_ai_task,
+    resume_ai_task,
+    revert_ai_change,
+    run_chat_assistant,
     run_development_agent,
     stop_ai_task,
 )
@@ -37,6 +41,12 @@ ws_router = APIRouter(tags=["AI Development WebSocket"])
 _background_tasks: Dict[str, asyncio.Task[Any]] = {}
 
 
+class AiChatRequest(BaseModel):
+    project_id: UUID
+    prompt: str = Field(..., min_length=1, max_length=12000)
+    attached_files: Optional[List[str]] = None
+
+
 class AiPlanRequest(BaseModel):
     project_id: UUID
     prompt: str = Field(..., min_length=3, max_length=12000)
@@ -49,6 +59,7 @@ class AiGenerateRequest(BaseModel):
     target_mode: Literal["cloud", "local"] = "cloud"
     include_plan: bool = True
     async_run: bool = False
+    attached_files: Optional[List[str]] = None
 
 
 class AiContinueRequest(BaseModel):
@@ -57,10 +68,16 @@ class AiContinueRequest(BaseModel):
     control_mode: Literal["autonomous", "interactive"] = "autonomous"
     target_mode: Literal["cloud", "local"] = "cloud"
     async_run: bool = False
+    attached_files: Optional[List[str]] = None
 
 
 class AiStopRequest(BaseModel):
     task_id: str = Field(..., min_length=4, max_length=128)
+
+
+class AiRevertRequest(BaseModel):
+    project_id: UUID
+    change_id: str = Field(..., min_length=4, max_length=128)
 
 
 class AiApproveRequest(BaseModel):
@@ -99,22 +116,58 @@ async def get_ai_context_endpoint(
     return {
         "project_id": ctx.project_id,
         "stage": ctx.stage,
+        "tech_stack": ctx.tech_stack,
         "requirements": ctx.requirements,
         "plan_markdown": ctx.plan_markdown,
         "implemented_files": ctx.implemented_files,
+        "file_changes": [
+            {
+                "change_id": c.change_id,
+                "path": c.path,
+                "action": c.action,
+                "diff_preview": c.diff_preview,
+                "reverted": c.reverted,
+                "timestamp": c.timestamp,
+            }
+            for c in ctx.file_changes[-30:]
+        ],
+        "terminal_logs": ctx.terminal_logs[-20:],
         "conversation": ctx.conversation[-30:],
         "pending_proposals": [
             {
                 "proposal_id": p.proposal_id,
                 "action": p.action,
                 "path": p.path,
+                "new_path": p.new_path,
+                "command": p.command,
                 "summary": p.summary,
                 "status": p.status,
+                "diff_preview": p.diff_preview,
                 "content_preview": (p.content or "")[:600] if p.content is not None else None,
             }
             for p in ctx.pending_proposals.values()
         ],
     }
+
+
+@router.post("/chat")
+async def chat_with_ai(
+    req: AiChatRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Read-only Chat Mode for Q&A, code explanations, and snippets."""
+    await verify_project_access(req.project_id, current_user, db, min_role=MemberRole.VIEWER)
+    try:
+        return await run_chat_assistant(
+            project_id=req.project_id,
+            user=current_user,
+            db=db,
+            prompt=req.prompt,
+            attached_files=req.attached_files,
+        )
+    except GeminiIntegrationError as exc:
+        _raise_http_for_gemini_error(exc)
 
 
 @router.post("/plan")
@@ -204,6 +257,7 @@ async def generate_with_ai(
             db=db,
             prompt=req.prompt,
             include_plan=req.include_plan,
+            attached_files=req.attached_files,
         )
     except GeminiCancelledError:
         return {"task_id": task.task_id, "status": "cancelled"}
@@ -247,6 +301,7 @@ async def continue_with_ai(
             db=db,
             prompt=req.prompt,
             include_plan=False,
+            attached_files=req.attached_files,
         )
     except GeminiCancelledError:
         return {"task_id": task.task_id, "status": "cancelled"}
@@ -263,6 +318,46 @@ async def stop_ai_endpoint(
     if not stopped:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="AI task not found")
     return {"task_id": req.task_id, "status": "cancelled"}
+
+
+@router.post("/pause")
+async def pause_ai_endpoint(
+    req: AiStopRequest,
+    current_user: User = Depends(get_current_user),
+):
+    paused = pause_ai_task(req.task_id, user_id=str(current_user.id))
+    if not paused:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Running AI task not found")
+    return {"task_id": req.task_id, "status": "paused"}
+
+
+@router.post("/resume")
+async def resume_ai_endpoint(
+    req: AiStopRequest,
+    current_user: User = Depends(get_current_user),
+):
+    resumed = resume_ai_task(req.task_id, user_id=str(current_user.id))
+    if not resumed:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Paused AI task not found")
+    return {"task_id": req.task_id, "status": "running"}
+
+
+@router.post("/revert")
+async def revert_ai_change_endpoint(
+    req: AiRevertRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await verify_project_access(req.project_id, current_user, db, min_role=MemberRole.EDITOR)
+    res = await revert_ai_change(
+        project_id=req.project_id,
+        user=current_user,
+        db=db,
+        change_id=req.change_id,
+    )
+    if res.get("status") == "not_found":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="AI file change not found")
+    return res
 
 
 @router.post("/approve")
@@ -324,7 +419,7 @@ async def ai_project_websocket(
 ):
     """Real-time WebSocket stream for AI planning, tool progress, and cancellation."""
     try:
-        claims = verify_supabase_token(token)
+        claims = await verify_supabase_token(token)
     except Exception:
         await websocket.close(code=4001, reason="Invalid authentication token")
         return

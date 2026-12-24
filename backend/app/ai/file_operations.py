@@ -11,7 +11,9 @@ Mandatory Rules Enforced:
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import UUID
@@ -19,6 +21,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.project_context import AiFileChangeRecord, is_excluded_ai_path, redact_secrets_for_ai
 from app.api.deps import verify_project_access
 from app.debugging.docker_debug_manager import docker_debug_manager
 from app.execution.runtime_registry import detect_language_from_path
@@ -32,6 +35,19 @@ from app.services.workspace_events import record_activity
 
 def _sha256(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+def compute_unified_diff(old_text: str, new_text: str, path: str) -> str:
+    lines = list(
+        difflib.unified_diff(
+            (old_text or "").splitlines(keepends=True),
+            (new_text or "").splitlines(keepends=True),
+            fromfile=f"a/{path}",
+            tofile=f"b/{path}",
+            n=3,
+        )
+    )
+    return "".join(lines)[:8000]
 
 
 def _parent_dir(path: str) -> str:
@@ -56,6 +72,7 @@ async def ai_list_files(project_id: UUID, user: User, db: AsyncSession) -> List[
             "content_hash": f.content_hash,
         }
         for f in rows
+        if not is_excluded_ai_path(f.path)
     ]
 
 
@@ -67,6 +84,8 @@ async def ai_read_file(
 ) -> Dict[str, Any]:
     await verify_project_access(project_id, user, db, MemberRole.VIEWER)
     clean = validate_safe_relative_path(path)
+    if is_excluded_ai_path(clean):
+        return {"ok": False, "error": f"Access to sensitive or excluded file '{clean}' is blocked."}
     res = await db.execute(
         select(ProjectFile).where(ProjectFile.project_id == project_id, ProjectFile.path == clean)
     )
@@ -82,11 +101,12 @@ async def ai_read_file(
     room_id = f"{project_id}:{pf.id}"
     live_text = collab_manager.get_doc_text(room_id)
     content = live_text if live_text is not None else (pf.content or "")
+    safe_content = redact_secrets_for_ai(content)
     return {
         "ok": True,
         "file_id": str(pf.id),
         "path": pf.path,
-        "content": content,
+        "content": safe_content,
         "content_hash": _sha256(content),
         "revision": pf.revision,
     }
@@ -99,7 +119,9 @@ async def ai_create_directory(
     path: str,
 ) -> Dict[str, Any]:
     project = await verify_project_access(project_id, user, db, MemberRole.EDITOR)
-    clean = validate_safe_relative_path(path).rstrip("/")
+    clean = validate_safe_relative_path(path)
+    if is_excluded_ai_path(clean):
+        return {"ok": False, "error": f"Modifying sensitive or excluded file '{clean}' is blocked."}.rstrip("/")
     existing = await db.execute(
         select(ProjectFile).where(ProjectFile.project_id == project_id, ProjectFile.path == clean)
     )
@@ -165,6 +187,8 @@ async def ai_create_or_update_file(
     """
     project = await verify_project_access(project_id, user, db, MemberRole.EDITOR)
     clean = validate_safe_relative_path(path)
+    if is_excluded_ai_path(clean):
+        return {"ok": False, "error": f"Modifying sensitive or excluded file '{clean}' is blocked."}
     lang = str(detect_language_from_path(clean).get("monaco_language") or "plaintext")
 
     # Ensure parent folders exist cleanly
@@ -243,6 +267,8 @@ async def ai_create_or_update_file(
             "path": pf.path,
             "revision": project.current_revision,
             "content_hash": new_hash,
+            "previous_content": None,
+            "diff_preview": compute_unified_diff("", content, pf.path),
         }
 
     # Existing file: check live Yjs buffer & expected_hash for concurrent collaborator edits
@@ -326,6 +352,8 @@ async def ai_create_or_update_file(
         "path": pf.path,
         "revision": project.current_revision,
         "content_hash": new_hash,
+        "previous_content": current_text,
+        "diff_preview": compute_unified_diff(current_text, content, pf.path),
     }
 
 
@@ -382,13 +410,176 @@ async def ai_search_project(
     res = await db.execute(select(ProjectFile).where(ProjectFile.project_id == project_id))
     matches: List[Dict[str, Any]] = []
     for pf in res.scalars().all():
-        if (pf.file_type or "text") != "text":
+        if (pf.file_type or "text") != "text" or is_excluded_ai_path(pf.path):
             continue
         room_id = f"{project_id}:{pf.id}"
         text = collab_manager.get_doc_text(room_id) or pf.content or ""
         for idx, line in enumerate(text.splitlines(), start=1):
             if q in line.lower():
-                matches.append({"path": pf.path, "line": idx, "snippet": line.strip()[:160]})
+                matches.append({"path": pf.path, "line": idx, "snippet": redact_secrets_for_ai(line.strip()[:160])})
                 if len(matches) >= 30:
                     return matches
     return matches
+
+
+async def ai_find_references(
+    project_id: UUID,
+    user: User,
+    db: AsyncSession,
+    symbol: str,
+) -> List[Dict[str, Any]]:
+    await verify_project_access(project_id, user, db, MemberRole.VIEWER)
+    sym = (symbol or "").strip()
+    if not sym:
+        return []
+    pattern = re.compile(rf"\b{re.escape(sym)}\b")
+    res = await db.execute(select(ProjectFile).where(ProjectFile.project_id == project_id))
+    refs: List[Dict[str, Any]] = []
+    for pf in res.scalars().all():
+        if (pf.file_type or "text") != "text" or is_excluded_ai_path(pf.path):
+            continue
+        room_id = f"{project_id}:{pf.id}"
+        text = collab_manager.get_doc_text(room_id) or pf.content or ""
+        for idx, line in enumerate(text.splitlines(), start=1):
+            if pattern.search(line):
+                refs.append({"path": pf.path, "line": idx, "snippet": redact_secrets_for_ai(line.strip()[:160])})
+                if len(refs) >= 40:
+                    return refs
+    return refs
+
+
+async def ai_rename_file(
+    project_id: UUID,
+    user: User,
+    db: AsyncSession,
+    *,
+    old_path: str,
+    new_path: str,
+) -> Dict[str, Any]:
+    await verify_project_access(project_id, user, db, MemberRole.EDITOR)
+    clean_old = validate_safe_relative_path(old_path)
+    clean_new = validate_safe_relative_path(new_path)
+    if is_excluded_ai_path(clean_old) or is_excluded_ai_path(clean_new):
+        return {"ok": False, "error": "Cannot rename sensitive or excluded files."}
+
+    res = await db.execute(
+        select(ProjectFile).where(ProjectFile.project_id == project_id, ProjectFile.path == clean_old)
+    )
+    pf = res.scalar_one_or_none()
+    if not pf:
+        return {"ok": False, "error": f"File '{clean_old}' not found."}
+
+    existing_new = await db.execute(
+        select(ProjectFile).where(ProjectFile.project_id == project_id, ProjectFile.path == clean_new)
+    )
+    if existing_new.scalar_one_or_none():
+        return {"ok": False, "error": f"Target path '{clean_new}' already exists."}
+
+    parts = Path(clean_new).parts[:-1]
+    acc = ""
+    for part in parts:
+        acc = f"{acc}/{part}" if acc else part
+        await ai_create_directory(project_id, user, db, acc)
+
+    pf.path = clean_new
+    pf.name = Path(clean_new).name
+    pf.parent_dir = _parent_dir(clean_new)
+    pf.language = str(detect_language_from_path(clean_new).get("monaco_language") or pf.language or "plaintext")
+    pf.updated_by = user.id
+    pf.last_modified_by = user.id
+
+    await record_activity(
+        db,
+        project_id=project_id,
+        actor_user_id=user.id,
+        event_type="file_renamed",
+        description=f"Gemini renamed {clean_old} -> {clean_new}",
+        meta={"old_path": clean_old, "new_path": clean_new, "source": "gemini_ai"},
+    )
+    await db.commit()
+    await db.refresh(pf)
+
+    await collab_manager.broadcast_project_event(
+        str(project_id),
+        {
+            "type": "file_renamed",
+            "project_id": str(project_id),
+            "file_id": str(pf.id),
+            "old_path": clean_old,
+            "file_path": clean_new,
+            "updated_by": f"Gemini AI ({user.name or user.username})",
+        },
+    )
+    return {"ok": True, "action": "renamed", "old_path": clean_old, "path": clean_new, "file_id": str(pf.id)}
+
+
+async def ai_apply_patch(
+    project_id: UUID,
+    user: User,
+    db: AsyncSession,
+    *,
+    path: str,
+    search_block: str,
+    replace_block: str,
+    expected_hash: Optional[str] = None,
+    summary: Optional[str] = None,
+) -> Dict[str, Any]:
+    await verify_project_access(project_id, user, db, MemberRole.EDITOR)
+    clean = validate_safe_relative_path(path)
+    if is_excluded_ai_path(clean):
+        return {"ok": False, "error": f"Patching sensitive or excluded file '{clean}' is blocked."}
+
+    res = await db.execute(
+        select(ProjectFile).where(ProjectFile.project_id == project_id, ProjectFile.path == clean)
+    )
+    pf = res.scalar_one_or_none()
+    if not pf:
+        return {"ok": False, "error": f"File '{clean}' not found."}
+
+    room_id = f"{project_id}:{pf.id}"
+    live_text = collab_manager.get_doc_text(room_id)
+    current_text = live_text if live_text is not None else (pf.content or "")
+    if not search_block or search_block not in current_text:
+        return {"ok": False, "error": f"Target search block not found in '{clean}'."}
+
+    updated_text = current_text.replace(search_block, replace_block, 1)
+    return await ai_create_or_update_file(
+        project_id,
+        user,
+        db,
+        path=clean,
+        content=updated_text,
+        expected_hash=expected_hash or _sha256(current_text),
+        summary=summary or f"Gemini patched {clean}",
+    )
+
+
+async def ai_revert_file_change(
+    project_id: UUID,
+    user: User,
+    db: AsyncSession,
+    record: AiFileChangeRecord,
+) -> Dict[str, Any]:
+    """Revert a single AI file change (delete newly created file, restore previous content, or undo rename)."""
+    if record.reverted:
+        return {"ok": False, "error": "Change was already reverted."}
+
+    if record.action == "created":
+        res = await ai_delete_file(project_id, user, db, record.path)
+    elif record.action == "renamed" and record.previous_path:
+        res = await ai_rename_file(project_id, user, db, old_path=record.path, new_path=record.previous_path)
+    elif record.previous_content is not None:
+        res = await ai_create_or_update_file(
+            project_id,
+            user,
+            db,
+            path=record.path,
+            content=record.previous_content,
+            summary=f"Revert AI edit on {record.path}",
+        )
+    else:
+        return {"ok": False, "error": "No previous state available to revert."}
+
+    if res.get("ok"):
+        record.reverted = True
+    return {"ok": bool(res.get("ok")), "change_id": record.change_id, "path": record.path, **res}

@@ -678,6 +678,16 @@ export const aiApi = {
     (await apiClient.get<import('../types').AiStatusResponse>('/ai/status')).data,
   context: async (projectId: string) =>
     (await apiClient.get<import('../types').AiContextResponse>(`/ai/context/${projectId}`)).data,
+  chat: async (payload: {
+    project_id: string;
+    prompt: string;
+    attached_files?: string[];
+  }) =>
+    (await apiClient.post<{ mode: string; answer: string; usage: Record<string, number>; referenced_files: string[] }>(
+      '/ai/chat',
+      payload,
+      { timeout: 180000 }
+    )).data,
   plan: async (projectId: string, prompt: string) =>
     (await apiClient.post<{ stage: string; plan_markdown: string; usage: Record<string, number> }>(
       '/ai/plan',
@@ -694,6 +704,7 @@ export const aiApi = {
     target_mode?: import('../types').AiTargetMode;
     include_plan?: boolean;
     async_run?: boolean;
+    attached_files?: string[];
   }) =>
     (await apiClient.post<import('../types').AiTaskResponse>('/ai/generate', payload, { timeout: 180000 })).data,
   continueTask: async (payload: {
@@ -702,10 +713,20 @@ export const aiApi = {
     control_mode?: import('../types').AiControlMode;
     target_mode?: import('../types').AiTargetMode;
     async_run?: boolean;
+    attached_files?: string[];
   }) =>
     (await apiClient.post<import('../types').AiTaskResponse>('/ai/continue', payload, { timeout: 180000 })).data,
   stop: async (taskId: string) =>
     (await apiClient.post<{ task_id: string; status: string }>('/ai/stop', { task_id: taskId })).data,
+  pause: async (taskId: string) =>
+    (await apiClient.post<{ task_id: string; status: string }>('/ai/pause', { task_id: taskId })).data,
+  resume: async (taskId: string) =>
+    (await apiClient.post<{ task_id: string; status: string }>('/ai/resume', { task_id: taskId })).data,
+  revert: async (projectId: string, changeId: string) =>
+    (await apiClient.post<{ ok: boolean; change_id: string; path: string }>('/ai/revert', {
+      project_id: projectId,
+      change_id: changeId,
+    })).data,
   approveProposal: async (projectId: string, proposalId: string, decision: 'approve' | 'reject') =>
     (await apiClient.post<Record<string, unknown>>('/ai/approve', {
       project_id: projectId,

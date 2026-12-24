@@ -727,19 +727,42 @@ export interface AiStatusResponse {
 
 export interface AiProposal {
   proposal_id: string;
-  action: 'create_file' | 'update_file' | 'delete_file' | string;
+  action: 'create_file' | 'update_file' | 'delete_file' | 'rename_file' | 'run_command' | string;
   path: string;
+  new_path?: string | null;
+  command?: string | null;
   summary: string;
   status: 'pending' | 'approved' | 'rejected' | string;
+  diff_preview?: string | null;
   content_preview?: string | null;
+}
+
+export interface AiFileChangeRecord {
+  change_id: string;
+  path: string;
+  action: string;
+  diff_preview: string;
+  reverted: boolean;
+  timestamp: string;
+}
+
+export interface AiTerminalLog {
+  command: string;
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  duration_ms?: number;
 }
 
 export interface AiContextResponse {
   project_id: string;
   stage: string;
+  tech_stack?: string[];
   requirements: string;
   plan_markdown: string;
   implemented_files: string[];
+  file_changes?: AiFileChangeRecord[];
+  terminal_logs?: AiTerminalLog[];
   conversation: Array<{ role: 'user' | 'assistant' | string; content: string }>;
   pending_proposals: AiProposal[];
 }

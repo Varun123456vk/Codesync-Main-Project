@@ -24,6 +24,8 @@ from app.ai.file_operations import (
     ai_delete_file,
     ai_list_files,
     ai_read_file,
+    ai_rename_file,
+    ai_revert_file_change,
 )
 from app.ai.gemini_client import (
     GeminiCancelledError,
@@ -32,14 +34,19 @@ from app.ai.gemini_client import (
 )
 from app.ai.planner import generate_architecture_plan
 from app.ai.project_context import (
+    AiFileChangeRecord,
     PendingProposal,
     ProjectAiContext,
     build_controlled_context_summary,
     get_project_ai_context,
+    select_relevant_files,
 )
-from app.ai.tool_registry import execute_ai_tool, get_gemini_tool_declarations
+from app.ai.tool_registry import _record_file_change, execute_ai_tool, get_gemini_tool_declarations
+from app.execution.workspace_runner import workspace_terminal_manager
+from app.models.file import ProjectFile
 from app.models.user import User
 from app.services.collab_manager import collab_manager
+from sqlalchemy import select
 
 AGENT_SYSTEM_INSTRUCTION = """You are CodeSync AI Software Engineer working inside a real-time collaborative IDE.
 Your job is to build, update, verify, and fix full applications cleanly and accurately using the provided tools.
@@ -62,13 +69,17 @@ class AiTaskRecord:
     mode: str
     control_mode: str
     target_mode: str
-    status: str = "queued"  # queued | running | awaiting_approval | completed | failed | cancelled
+    status: str = "queued"  # queued | running | paused | awaiting_approval | completed | failed | cancelled
     events: List[Dict[str, Any]] = field(default_factory=list)
     result: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    pause_event: asyncio.Event = field(default_factory=asyncio.Event)
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    def __post_init__(self) -> None:
+        self.pause_event.set()
 
 
 _tasks: Dict[str, AiTaskRecord] = {}
@@ -106,10 +117,35 @@ def stop_ai_task(task_id: str, user_id: Optional[str] = None) -> bool:
     if user_id and rec.user_id != str(user_id):
         return False
     rec.cancel_event.set()
-    if rec.status in ("queued", "running"):
+    rec.pause_event.set()
+    if rec.status in ("queued", "running", "paused"):
         rec.status = "cancelled"
         rec.updated_at = datetime.now(timezone.utc)
     return True
+
+
+def pause_ai_task(task_id: str, user_id: Optional[str] = None) -> bool:
+    rec = _tasks.get(task_id)
+    if not rec or (user_id and rec.user_id != str(user_id)):
+        return False
+    if rec.status == "running":
+        rec.pause_event.clear()
+        rec.status = "paused"
+        rec.updated_at = datetime.now(timezone.utc)
+        return True
+    return False
+
+
+def resume_ai_task(task_id: str, user_id: Optional[str] = None) -> bool:
+    rec = _tasks.get(task_id)
+    if not rec or (user_id and rec.user_id != str(user_id)):
+        return False
+    if rec.status == "paused":
+        rec.status = "running"
+        rec.pause_event.set()
+        rec.updated_at = datetime.now(timezone.utc)
+        return True
+    return False
 
 
 async def _emit_event(
@@ -167,12 +203,61 @@ def _serialize_proposals(ctx: ProjectAiContext) -> List[Dict[str, Any]]:
             "proposal_id": p.proposal_id,
             "action": p.action,
             "path": p.path,
+            "new_path": p.new_path,
+            "command": p.command,
             "summary": p.summary,
             "status": p.status,
+            "diff_preview": p.diff_preview,
             "content_preview": (p.content or "")[:600] if p.content is not None else None,
         }
         for p in ctx.pending_proposals.values()
     ]
+
+
+async def run_chat_assistant(
+    *,
+    project_id: UUID,
+    user: User,
+    db: AsyncSession,
+    prompt: str,
+    attached_files: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Read-only Chat Mode: answers questions and provides guidance without mutating files."""
+    ctx = get_project_ai_context(str(project_id), str(user.id))
+    files = await ai_list_files(project_id, user, db)
+    relevant_paths = select_relevant_files(prompt, files, attached_paths=attached_files, max_files=8)
+    key_contents: Dict[str, str] = {}
+    for p in relevant_paths:
+        try:
+            data = await ai_read_file(project_id, user, db, p)
+            if data.get("ok"):
+                key_contents[p] = data["content"]
+        except Exception:
+            pass
+
+    context_summary = build_controlled_context_summary(ctx, files, key_contents)
+    history_text = "\n".join(
+        f"{m['role'].upper()}: {m['content'][:1200]}" for m in ctx.conversation[-6:]
+    )
+    full_prompt = (
+        f"Project Context:\n{context_summary}\n\n"
+        + (f"Recent Conversation:\n{history_text}\n\n" if history_text else "")
+        + f"User Question:\n{prompt.strip()}"
+    )
+    resp, usage = await generate_with_gemini(
+        user_id=str(user.id),
+        contents=full_prompt,
+        system_instruction=(
+            "You are CodeSync AI Assistant in read-only Chat Mode. "
+            "Answer programming questions, explain code/errors, and provide snippets clearly. "
+            "Do NOT claim to have modified files or executed commands."
+        ),
+    )
+    answer = _extract_text(resp) or "I could not generate a response."
+    ctx.conversation.append({"role": "user", "content": prompt.strip()})
+    ctx.conversation.append({"role": "assistant", "content": answer})
+    ctx.updated_at = datetime.now(timezone.utc)
+    return {"mode": "chat", "answer": answer, "usage": usage, "referenced_files": relevant_paths}
 
 
 async def run_development_agent(
@@ -183,6 +268,7 @@ async def run_development_agent(
     db: AsyncSession,
     prompt: str,
     include_plan: bool = True,
+    attached_files: Optional[List[str]] = None,
     max_turns: int = 12,
     on_event: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
 ) -> Dict[str, Any]:
@@ -223,15 +309,15 @@ async def run_development_agent(
 
         ctx.stage = "implementing"
         files = await ai_list_files(project_id, user, db)
+        relevant_paths = select_relevant_files(prompt, files, attached_paths=attached_files, max_files=8)
         key_contents: Dict[str, str] = {}
-        for candidate in ("package.json", "requirements.txt", "README.md", "pyproject.toml"):
-            if any(f["path"] == candidate for f in files):
-                try:
-                    data = await ai_read_file(project_id, user, db, candidate)
-                    if data.get("ok"):
-                        key_contents[candidate] = data["content"]
-                except Exception:
-                    pass
+        for candidate in relevant_paths:
+            try:
+                data = await ai_read_file(project_id, user, db, candidate)
+                if data.get("ok"):
+                    key_contents[candidate] = data["content"]
+            except Exception:
+                pass
 
         context_summary = build_controlled_context_summary(ctx, files, key_contents)
         initial_message = (
@@ -254,6 +340,12 @@ async def run_development_agent(
         for turn in range(max_turns):
             if task.cancel_event.is_set():
                 raise GeminiCancelledError()
+            if not task.pause_event.is_set():
+                await _emit_event(task, {"type": "agent_paused"}, on_event)
+                await task.pause_event.wait()
+                if task.cancel_event.is_set():
+                    raise GeminiCancelledError()
+                await _emit_event(task, {"type": "agent_resumed"}, on_event)
 
             await _emit_event(task, {"type": "agent_turn", "turn": turn + 1}, on_event)
 
@@ -310,17 +402,29 @@ async def run_development_agent(
                     {"type": "tool_result", "tool": tool_name, "result": result},
                     on_event,
                 )
+                if tool_name in ("run_command", "run_tests"):
+                    await _emit_event(
+                        task,
+                        {
+                            "type": "terminal_output",
+                            "command": args.get("command") or args.get("entry_file") or tool_name,
+                            "exit_code": result.get("exit_code"),
+                            "stdout": result.get("stdout", ""),
+                            "stderr": result.get("stderr", ""),
+                        },
+                        on_event,
+                    )
 
                 file_action = result.get("action") or result.get("status")
-                if file_action in ("created", "updated") and result.get("path"):
+                if file_action in ("created", "updated", "renamed") and result.get("path"):
                     if result["path"] not in changed_files:
                         changed_files.append(result["path"])
                     await _emit_event(
                         task,
-                        {"type": "file_changed", "path": result["path"], "action": file_action},
+                        {"type": "file_changed", "path": result["path"], "action": file_action, "diff_preview": result.get("diff_preview", "")},
                         on_event,
                     )
-                elif result.get("status") == "pending_approval":
+                elif result.get("status") in ("pending_approval", "awaiting_approval"):
                     await _emit_event(
                         task,
                         {"type": "proposal_created", "proposal": result},
@@ -441,8 +545,7 @@ async def apply_proposal_decision(
         )
         if res.get("action") in ("created", "updated") or res.get("status") in ("created", "updated"):
             proposal.status = "approved"
-            if proposal.path not in ctx.implemented_files:
-                ctx.implemented_files.append(proposal.path)
+            _record_file_change(ctx, res)
             await collab_manager.broadcast_project_event(
                 str(project_id),
                 {
@@ -451,6 +554,34 @@ async def apply_proposal_decision(
                 },
             )
         return {"proposal_id": proposal_id, **res}
+
+    if proposal.action == "rename_file" and proposal.new_path:
+        res = await ai_rename_file(project_id, user, db, old_path=proposal.path, new_path=proposal.new_path)
+        if res.get("ok"):
+            proposal.status = "approved"
+            _record_file_change(ctx, res)
+        return {"proposal_id": proposal_id, **res}
+
+    if proposal.action == "run_command" and proposal.command:
+        f_res = await db.execute(select(ProjectFile).where(ProjectFile.project_id == project_id))
+        files = f_res.scalars().all()
+        sess = workspace_terminal_manager.get_or_create_session(
+            session_id=f"ai:{project_id}:{user.id}",
+            project_id=str(project_id),
+            user_id=str(user.id),
+            files=files,
+        )
+        cmd_res = await workspace_terminal_manager.execute_command(sess=sess, command=proposal.command, timeout_seconds=45)
+        proposal.status = "approved"
+        log_entry = {
+            "command": proposal.command,
+            "exit_code": cmd_res["exit_code"],
+            "stdout": cmd_res["stdout"][:4000],
+            "stderr": cmd_res["stderr"][:4000],
+            "duration_ms": cmd_res["duration_ms"],
+        }
+        ctx.terminal_logs.append(log_entry)
+        return {"proposal_id": proposal_id, "ok": cmd_res["exit_code"] == 0, "status": "approved", **log_entry}
 
     if proposal.action == "delete_file":
         res = await ai_delete_file(project_id, user, db, path=proposal.path)
@@ -465,3 +596,20 @@ async def apply_proposal_decision(
         return {"proposal_id": proposal_id, **res}
 
     return {"status": "unsupported_action", "proposal_id": proposal_id, "action": proposal.action}
+
+
+async def revert_ai_change(
+    *,
+    project_id: UUID,
+    user: User,
+    db: AsyncSession,
+    change_id: str,
+) -> Dict[str, Any]:
+    ctx = get_project_ai_context(str(project_id), str(user.id))
+    record: Optional[AiFileChangeRecord] = next(
+        (c for c in ctx.file_changes if c.change_id == change_id),
+        None,
+    )
+    if not record:
+        return {"ok": False, "status": "not_found", "change_id": change_id}
+    return await ai_revert_file_change(project_id, user, db, record)

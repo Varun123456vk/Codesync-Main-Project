@@ -10,20 +10,27 @@ import {
   Laptop,
   ListChecks,
   Loader2,
+  MessageSquare,
+  Paperclip,
+  Pause,
   Play,
+  RotateCcw,
   Send,
   ShieldCheck,
   Sparkles,
   Square,
+  Terminal,
   X,
 } from 'lucide-react';
 import { WS_BASE_URL, aiApi, getAccessToken } from '../../services/api';
 import type {
   AiAgentEvent,
   AiControlMode,
+  AiFileChangeRecord,
   AiProposal,
   AiStatusResponse,
   AiTargetMode,
+  AiTerminalLog,
   AiUsageResponse,
 } from '../../types';
 
@@ -47,13 +54,20 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
   const [status, setStatus] = useState<AiStatusResponse | null>(null);
   const [usage, setUsage] = useState<AiUsageResponse | null>(null);
   const [prompt, setPrompt] = useState('');
+  const [aiMode, setAiMode] = useState<'chat' | 'agent'>('agent');
+  const [attachActiveFile, setAttachActiveFile] = useState(true);
   const [controlMode, setControlMode] = useState<AiControlMode>('autonomous');
   const [targetMode, setTargetMode] = useState<AiTargetMode>('cloud');
   const [running, setRunning] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [stage, setStage] = useState<string>('idle');
   const [planMarkdown, setPlanMarkdown] = useState<string>('');
   const [implementedFiles, setImplementedFiles] = useState<string[]>([]);
+  const [fileChanges, setFileChanges] = useState<AiFileChangeRecord[]>([]);
+  const [terminalLogs, setTerminalLogs] = useState<AiTerminalLog[]>([]);
+  const [expandedDiffId, setExpandedDiffId] = useState<string | null>(null);
+  const [revertingChangeId, setRevertingChangeId] = useState<string | null>(null);
   const [proposals, setProposals] = useState<AiProposal[]>([]);
   const [conversation, setConversation] = useState<Array<{ role: string; content: string }>>([]);
   const [events, setEvents] = useState<AiAgentEvent[]>([]);
@@ -73,6 +87,8 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
       setStage(ctx.stage || 'idle');
       setPlanMarkdown(ctx.plan_markdown || '');
       setImplementedFiles(ctx.implemented_files || []);
+      setFileChanges(ctx.file_changes || []);
+      setTerminalLogs(ctx.terminal_logs || []);
       setProposals(ctx.pending_proposals || []);
       setConversation(ctx.conversation || []);
     } catch {
@@ -119,10 +135,33 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
                 prev.includes(data.path!) ? prev : [...prev, data.path!]
               );
               void onFilesUpdated?.();
+            } else if (data.type === 'terminal_output') {
+              const ev = data as unknown as {
+                command?: string;
+                exit_code?: number;
+                stdout?: string;
+                stderr?: string;
+              };
+              setTerminalLogs((prev) => [
+                ...prev.slice(-19),
+                {
+                  command: ev.command || 'command',
+                  exit_code: Number(ev.exit_code ?? 0),
+                  stdout: ev.stdout || '',
+                  stderr: ev.stderr || '',
+                },
+              ]);
+            } else if (data.type === 'agent_paused') {
+              setPaused(true);
+              setStage('paused');
+            } else if (data.type === 'agent_resumed') {
+              setPaused(false);
+              setStage('implementing');
             } else if (data.type === 'proposal_created' && data.result) {
               void loadContextAndStatus();
             } else if (data.type === 'agent_complete') {
               setRunning(false);
+              setPaused(false);
               setActiveTaskId(null);
               setStage(data.status === 'awaiting_approval' ? 'awaiting_approval' : 'completed');
               if (data.plan_markdown) setPlanMarkdown(data.plan_markdown);
@@ -130,14 +169,17 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
               if (data.summary) {
                 setConversation((prev) => [...prev, { role: 'assistant', content: data.summary! }]);
               }
+              void loadContextAndStatus();
               void onFilesUpdated?.();
               void aiApi.usage().then(setUsage).catch(() => {});
             } else if (data.type === 'agent_cancelled') {
               setRunning(false);
+              setPaused(false);
               setActiveTaskId(null);
               setStage('cancelled');
             } else if (data.type === 'agent_error') {
               setRunning(false);
+              setPaused(false);
               setActiveTaskId(null);
               setStage('failed');
               setErrorMsg(data.message || 'Gemini AI request failed.');
@@ -199,11 +241,39 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
     }
   };
 
+  const attachedList = attachActiveFile && activeFilePath ? [activeFilePath] : [];
+
+  const handleChatSend = async () => {
+    const trimmed = prompt.trim();
+    if (!trimmed || running) return;
+    setErrorMsg(null);
+    setRunning(true);
+    setStage('chatting');
+    setConversation((prev) => [...prev, { role: 'user', content: trimmed }]);
+    setPrompt('');
+    try {
+      const res = await aiApi.chat({
+        project_id: projectId,
+        prompt: trimmed,
+        attached_files: attachedList,
+      });
+      setConversation((prev) => [...prev, { role: 'assistant', content: res.answer }]);
+      setStage('completed');
+      void aiApi.usage().then(setUsage).catch(() => {});
+    } catch (err) {
+      setErrorMsg(extractApiError(err));
+      setStage('failed');
+    } finally {
+      setRunning(false);
+    }
+  };
+
   const handleRunAgent = async (isContinue = false) => {
     const trimmed = prompt.trim() || (isContinue ? 'Continue implementing and verifying the remaining tasks.' : '');
     if (!trimmed || running || !canEdit) return;
     setErrorMsg(null);
     setRunning(true);
+    setPaused(false);
     setStage('implementing');
     setConversation((prev) => [...prev, { role: 'user', content: trimmed }]);
     setPrompt('');
@@ -215,6 +285,7 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
           prompt: trimmed,
           control_mode: controlMode,
           target_mode: targetMode,
+          attached_files: attachedList,
         })
       );
       return;
@@ -227,6 +298,7 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
             prompt: trimmed,
             control_mode: controlMode,
             target_mode: targetMode,
+            attached_files: attachedList,
           })
         : await aiApi.generate({
             project_id: projectId,
@@ -234,6 +306,7 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
             control_mode: controlMode,
             target_mode: targetMode,
             include_plan: !planMarkdown,
+            attached_files: attachedList,
           });
       setActiveTaskId(res.task_id);
       setStage(res.stage || res.status);
@@ -243,6 +316,11 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
       if (res.summary) {
         setConversation((prev) => [...prev, { role: 'assistant', content: res.summary! }]);
       }
+      void aiApi.context(projectId).then((ctx) => {
+        if (ctx.file_changes?.length) setFileChanges(ctx.file_changes);
+        if (ctx.terminal_logs?.length) setTerminalLogs(ctx.terminal_logs);
+        if (ctx.pending_proposals?.length) setProposals(ctx.pending_proposals);
+      }).catch(() => {});
       await onFilesUpdated?.();
       void aiApi.usage().then(setUsage).catch(() => {});
     } catch (err) {
@@ -250,7 +328,39 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
       setStage('failed');
     } finally {
       setRunning(false);
+      setPaused(false);
       setActiveTaskId(null);
+    }
+  };
+
+  const handlePauseResume = async () => {
+    if (!activeTaskId) return;
+    try {
+      if (paused) {
+        await aiApi.resume(activeTaskId);
+        setPaused(false);
+        setStage('implementing');
+      } else {
+        await aiApi.pause(activeTaskId);
+        setPaused(true);
+        setStage('paused');
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRevertChange = async (changeId: string) => {
+    setRevertingChangeId(changeId);
+    setErrorMsg(null);
+    try {
+      await aiApi.revert(projectId, changeId);
+      await loadContextAndStatus();
+      await onFilesUpdated?.();
+    } catch (err) {
+      setErrorMsg(extractApiError(err));
+    } finally {
+      setRevertingChangeId(null);
     }
   };
 
@@ -336,9 +446,21 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
         </div>
 
         {activeFilePath && (
-          <div className="text-[10.5px] font-mono-code text-[#4E5149] bg-[#F5F1EA] px-2 py-1 rounded-[6px] truncate">
-            Context: {activeFilePath}
-          </div>
+          <button
+            type="button"
+            onClick={() => setAttachActiveFile((v) => !v)}
+            className={`w-full text-left text-[10.5px] font-mono-code px-2 py-1 rounded-[6px] truncate flex items-center justify-between gap-1.5 cursor-pointer border ${
+              attachActiveFile
+                ? 'bg-[#EEF5F0] text-[#2F6340] border-[#CFE2D4]'
+                : 'bg-[#F5F1EA] text-[#6F7169] border-transparent'
+            }`}
+            title="Toggle attaching the active editor file to AI context"
+          >
+            <span className="inline-flex items-center gap-1 truncate">
+              <Paperclip size={10} /> {activeFilePath}
+            </span>
+            <span className="text-[9.5px] uppercase">{attachActiveFile ? 'Attached' : 'Attach'}</span>
+          </button>
         )}
 
         {!status?.configured && status !== null && (
@@ -356,52 +478,81 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
-            onClick={() => setControlMode('autonomous')}
+            onClick={() => setAiMode('chat')}
             className={`py-1 px-2 rounded-[7px] text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer ${
-              controlMode === 'autonomous'
-                ? 'bg-[#4A7C59] text-white'
+              aiMode === 'chat'
+                ? 'bg-[#242821] text-white'
                 : 'bg-[#F5F1EA] text-[#5C5E56] hover:text-[#242821]'
             }`}
           >
-            <Bot size={11} /> Autonomous
+            <MessageSquare size={11} /> Chat Mode
           </button>
           <button
             type="button"
-            onClick={() => setControlMode('interactive')}
+            onClick={() => setAiMode('agent')}
             className={`py-1 px-2 rounded-[7px] text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer ${
-              controlMode === 'interactive'
+              aiMode === 'agent'
                 ? 'bg-[#4A7C59] text-white'
                 : 'bg-[#F5F1EA] text-[#5C5E56] hover:text-[#242821]'
             }`}
           >
-            <ShieldCheck size={11} /> Interactive
+            <Bot size={11} /> Agent Mode
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            onClick={() => setTargetMode('cloud')}
-            className={`py-1 px-2 rounded-[7px] text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer ${
-              targetMode === 'cloud'
-                ? 'bg-[#242821] text-white'
-                : 'bg-[#F5F1EA] text-[#5C5E56] hover:text-[#242821]'
-            }`}
-          >
-            <Cloud size={11} /> Cloud Run
-          </button>
-          <button
-            type="button"
-            onClick={() => setTargetMode('local')}
-            className={`py-1 px-2 rounded-[7px] text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer ${
-              targetMode === 'local'
-                ? 'bg-[#242821] text-white'
-                : 'bg-[#F5F1EA] text-[#5C5E56] hover:text-[#242821]'
-            }`}
-          >
-            <Laptop size={11} /> Local Agent
-          </button>
-        </div>
+        {aiMode === 'agent' && (
+          <>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setControlMode('autonomous')}
+                className={`py-1 px-2 rounded-[7px] text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer ${
+                  controlMode === 'autonomous'
+                    ? 'bg-[#4A7C59] text-white'
+                    : 'bg-[#F5F1EA] text-[#5C5E56] hover:text-[#242821]'
+                }`}
+              >
+                <Bot size={11} /> Autonomous
+              </button>
+              <button
+                type="button"
+                onClick={() => setControlMode('interactive')}
+                className={`py-1 px-2 rounded-[7px] text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer ${
+                  controlMode === 'interactive'
+                    ? 'bg-[#4A7C59] text-white'
+                    : 'bg-[#F5F1EA] text-[#5C5E56] hover:text-[#242821]'
+                }`}
+              >
+                <ShieldCheck size={11} /> Interactive
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setTargetMode('cloud')}
+                className={`py-1 px-2 rounded-[7px] text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer ${
+                  targetMode === 'cloud'
+                    ? 'bg-[#242821] text-white'
+                    : 'bg-[#F5F1EA] text-[#5C5E56] hover:text-[#242821]'
+                }`}
+              >
+                <Cloud size={11} /> Cloud Run
+              </button>
+              <button
+                type="button"
+                onClick={() => setTargetMode('local')}
+                className={`py-1 px-2 rounded-[7px] text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer ${
+                  targetMode === 'local'
+                    ? 'bg-[#242821] text-white'
+                    : 'bg-[#F5F1EA] text-[#5C5E56] hover:text-[#242821]'
+                }`}
+              >
+                <Laptop size={11} /> Local Agent
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Pending Approvals (Interactive Mode / Deletions) */}
@@ -425,6 +576,11 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
                 </div>
                 {prop.summary && (
                   <p className="text-[10.5px] text-[#5C5E56]">{prop.summary}</p>
+                )}
+                {prop.diff_preview && (
+                  <pre className="whitespace-pre-wrap font-mono-code text-[10px] bg-white border border-[#E6DED1] rounded-[6px] p-1.5 max-h-28 overflow-y-auto text-[#242821]">
+                    {prop.diff_preview}
+                  </pre>
                 )}
                 <div className="flex items-center gap-1.5">
                   <button
@@ -492,6 +648,73 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
                 <FileCode2 size={11} className="text-[#4A7C59] shrink-0" />
                 <span className="truncate">{filePath}</span>
               </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* File Changes History with Diff Preview & Revert */}
+      {fileChanges.length > 0 && (
+        <div className="bg-white rounded-[12px] border border-[#E6DED1] p-3 space-y-2">
+          <span className="font-mono-code text-[10.5px] font-semibold uppercase tracking-wider text-[#6F7169]">
+            AI File Changes ({fileChanges.length})
+          </span>
+          <div className="space-y-1.5 max-h-44 overflow-y-auto">
+            {fileChanges.slice(-10).reverse().map((chg) => (
+              <div key={chg.change_id} className="rounded-[8px] border border-[#E6DED1] bg-[#FAF8F4] p-2 space-y-1">
+                <div className="flex items-center justify-between gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedDiffId(expandedDiffId === chg.change_id ? null : chg.change_id)}
+                    className="text-left text-[11px] font-mono-code text-[#242821] truncate hover:underline cursor-pointer"
+                  >
+                    {chg.action}: {chg.path}
+                  </button>
+                  {canEdit && !chg.reverted && (
+                    <button
+                      type="button"
+                      disabled={revertingChangeId === chg.change_id}
+                      onClick={() => handleRevertChange(chg.change_id)}
+                      className="px-1.5 py-0.5 rounded-[5px] border border-[#E6DED1] bg-white text-[10px] text-[#5C5E56] hover:text-[#9E3528] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      title="Revert this AI change"
+                    >
+                      <RotateCcw size={10} /> Revert
+                    </button>
+                  )}
+                  {chg.reverted && (
+                    <span className="text-[9.5px] font-mono-code text-[#6F7169]">Reverted</span>
+                  )}
+                </div>
+                {expandedDiffId === chg.change_id && chg.diff_preview && (
+                  <pre className="whitespace-pre-wrap font-mono-code text-[10px] bg-white border border-[#E6DED1] rounded-[6px] p-1.5 max-h-32 overflow-y-auto text-[#242821]">
+                    {chg.diff_preview}
+                  </pre>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Sandboxed Terminal Output Viewer */}
+      {terminalLogs.length > 0 && (
+        <div className="bg-white rounded-[12px] border border-[#E6DED1] p-3 space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <Terminal size={12} className="text-[#6F7169]" />
+            <span className="font-mono-code text-[10.5px] font-semibold uppercase tracking-wider text-[#6F7169]">
+              Terminal Output ({terminalLogs.length})
+            </span>
+          </div>
+          <div className="space-y-1.5 max-h-36 overflow-y-auto">
+            {terminalLogs.slice(-5).map((log, i) => (
+              <div key={`${log.command}-${i}`} className="rounded-[6px] bg-[#242821] text-[#FAF8F4] p-2 font-mono-code text-[10px]">
+                <div className="flex items-center justify-between text-[#CFE2D4] mb-1">
+                  <span className="truncate">$ {log.command}</span>
+                  <span>exit {log.exit_code}</span>
+                </div>
+                {log.stdout && <pre className="whitespace-pre-wrap text-[#FAF8F4]">{log.stdout}</pre>}
+                {log.stderr && <pre className="whitespace-pre-wrap text-[#F2C6BE]">{log.stderr}</pre>}
+              </div>
             ))}
           </div>
         </div>
@@ -580,24 +803,46 @@ export const AiAgentPanel: React.FC<AiAgentPanelProps> = ({
         <textarea
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
-          disabled={!canEdit || running}
+          disabled={(aiMode === 'agent' && !canEdit) || running}
           rows={2}
           placeholder={
-            canEdit
-              ? 'Describe the app or feature to build with Gemini...'
-              : 'Read-only access: Editor role required to run AI edits.'
+            aiMode === 'chat'
+              ? 'Ask a coding question or explain the selected file...'
+              : canEdit
+                ? 'Describe the app or feature to build with Gemini...'
+                : 'Read-only access: Editor role required to run AI edits.'
           }
           className="w-full rounded-[8px] border border-[#E6DED1] bg-white px-2.5 py-1.5 text-[12px] text-[#242821] placeholder:text-[#8E8F87] focus:outline-none focus:border-[#4A7C59] resize-none"
         />
 
         <div className="flex flex-wrap items-center gap-1.5">
           {running ? (
+            <>
+              {activeTaskId && (
+                <button
+                  type="button"
+                  onClick={handlePauseResume}
+                  className="py-1.5 px-2.5 rounded-[8px] border border-[#E6DED1] bg-white text-[#242821] text-[11.5px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  {paused ? <Play size={11} /> : <Pause size={11} />} {paused ? 'Resume' : 'Pause'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleStop}
+                className="flex-1 py-1.5 px-2.5 rounded-[8px] bg-[#C04B3E] text-white text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Square size={11} /> Stop
+              </button>
+            </>
+          ) : aiMode === 'chat' ? (
             <button
               type="button"
-              onClick={handleStop}
-              className="flex-1 py-1.5 px-2.5 rounded-[8px] bg-[#C04B3E] text-white text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              onClick={handleChatSend}
+              disabled={!prompt.trim()}
+              className="flex-1 py-1.5 px-2.5 rounded-[8px] bg-[#242821] text-white text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
             >
-              <Square size={11} /> Stop
+              <Send size={11} /> Ask Chat
             </button>
           ) : (
             <>

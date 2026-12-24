@@ -371,3 +371,114 @@ def test_ai_task_cancellation_stop(monkeypatch):
         assert res.status_code == 200
         assert res.json()["status"] == "cancelled"
         assert get_ai_task(task.task_id).cancel_event.is_set() is True
+
+
+def test_ai_upgraded_chat_context_tools_terminal_pause_and_revert(monkeypatch):
+    from types import SimpleNamespace
+    from app.ai.project_context import (
+        analyze_project_architecture,
+        is_excluded_ai_path,
+        redact_secrets_for_ai,
+    )
+
+    pk, issuer = _setup_jwks(monkeypatch)
+
+    # 1. Context engine excludes secrets/vendor dirs and redacts inline secrets
+    assert is_excluded_ai_path(".env") is True
+    assert is_excluded_ai_path("node_modules/react/index.js") is True
+    assert is_excluded_ai_path(".env.example") is False
+    assert "[REDACTED]" in redact_secrets_for_ai("GEMINI_API_KEY='AIzaSy1234567890'")
+    arch = analyze_project_architecture(
+        [{"path": "package.json", "file_type": "text"}, {"path": "src/App.tsx", "file_type": "text"}],
+        {"package.json": '{"dependencies":{"react":"19.0.0"}}', "src/App.tsx": "export function App() { return null; }"},
+    )
+    assert "React" in arch["frameworks"]
+
+    with TestClient(app) as client:
+        _, headers, me = _mint_user(client, pk, issuer, "upgraded")
+        proj = client.post(
+            "/api/projects",
+            headers=headers,
+            json={"name": f"AiUpgrade_{uuid.uuid4().hex[:6]}", "programming_language": "Python"},
+        ).json()
+        pid = proj["id"]
+
+        # Create initial file and .env (which AI must never read)
+        client.post(f"/api/projects/{pid}/files", headers=headers, json={"path": "app.py", "content": "def greet():\n    return 'v1'\n"})
+        client.post(f"/api/projects/{pid}/files", headers=headers, json={"path": ".env", "content": "SECRET_KEY=supersecret"})
+
+        # 2. Chat Mode (read-only)
+        async def _fake_chat(*args, **kwargs):
+            return SimpleNamespace(text="greet() returns 'v1'."), {"prompt_tokens": 5, "candidates_tokens": 5, "total_tokens": 10}
+
+        monkeypatch.setattr("app.ai.agent.generate_with_gemini", _fake_chat)
+        chat_res = client.post(
+            "/api/ai/chat",
+            headers=headers,
+            json={"project_id": pid, "prompt": "What does greet() return?", "attached_files": ["app.py"]},
+        )
+        assert chat_res.status_code == 200
+        assert "v1" in chat_res.json()["answer"]
+
+        # 3. Pause & Resume task lifecycle
+        task = create_ai_task(project_id=pid, user_id=str(me["id"]))
+        task.status = "running"
+        p_res = client.post("/api/ai/pause", headers=headers, json={"task_id": task.task_id})
+        assert p_res.status_code == 200 and p_res.json()["status"] == "paused"
+        assert task.pause_event.is_set() is False
+        r_res = client.post("/api/ai/resume", headers=headers, json={"task_id": task.task_id})
+        assert r_res.status_code == 200 and r_res.json()["status"] == "running"
+        assert task.pause_event.is_set() is True
+
+        # 4. Agent Mode: apply_patch, run_command (safe + approval-gated pip install), git block
+        calls = [
+            SimpleNamespace(
+                function_calls=[
+                    SimpleNamespace(name="read_file", args={"path": ".env"}),
+                    SimpleNamespace(
+                        name="apply_patch",
+                        args={"path": "app.py", "search_block": "return 'v1'", "replace_block": "return 'v2'", "summary": "Bump to v2"},
+                    ),
+                    SimpleNamespace(name="run_command", args={"command": "python -c \"print('CMD_OK')\""}),
+                    SimpleNamespace(name="run_command", args={"command": "git push origin main"}),
+                    SimpleNamespace(name="run_command", args={"command": "pip install requests"}),
+                ],
+                text="",
+                candidates=[],
+            ),
+            SimpleNamespace(function_calls=[], text="Patched app.py and ran verification.", candidates=[]),
+        ]
+
+        async def _fake_agent(*args, **kwargs):
+            return calls.pop(0), {"prompt_tokens": 10, "candidates_tokens": 10, "total_tokens": 20}
+
+        monkeypatch.setattr("app.ai.agent.generate_with_gemini", _fake_agent)
+        gen_res = client.post(
+            "/api/ai/generate",
+            headers=headers,
+            json={"project_id": pid, "prompt": "Upgrade app.py to v2", "include_plan": False},
+        )
+        assert gen_res.status_code == 200, gen_res.text
+        data = gen_res.json()
+        history = data["tool_history"]
+        # .env blocked
+        assert history[0]["result"]["ok"] is False
+        # apply_patch succeeded
+        assert history[1]["result"]["ok"] is True
+        # safe command executed
+        assert history[2]["result"]["ok"] is True and "CMD_OK" in history[2]["result"]["stdout"]
+        # git blocked in AI tools
+        assert history[3]["result"]["ok"] is False
+        # pip install gated behind approval
+        assert history[4]["result"]["status"] == "awaiting_approval"
+
+        # 5. Context includes file_changes & terminal_logs; Revert restores v1
+        ctx_res = client.get(f"/api/ai/context/{pid}", headers=headers).json()
+        assert len(ctx_res["file_changes"]) >= 1
+        assert len(ctx_res["terminal_logs"]) >= 1
+        change_id = ctx_res["file_changes"][-1]["change_id"]
+        rev_res = client.post("/api/ai/revert", headers=headers, json={"project_id": pid, "change_id": change_id})
+        assert rev_res.status_code == 200 and rev_res.json()["ok"] is True
+        files_after = client.get(f"/api/projects/{pid}/files", headers=headers).json()
+        app_py = next(f for f in files_after if f["path"] == "app.py")
+        assert "return 'v1'" in app_py["content"]

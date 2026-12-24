@@ -11,10 +11,14 @@ vi.mock('../services/api', async (importOriginal) => {
     aiApi: {
       status: vi.fn(),
       context: vi.fn(),
+      chat: vi.fn(),
       plan: vi.fn(),
       generate: vi.fn(),
       continueTask: vi.fn(),
       stop: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      revert: vi.fn(),
       approveProposal: vi.fn(),
       getTask: vi.fn(),
       usage: vi.fn(),
@@ -180,5 +184,55 @@ describe('AiAgentPanel', () => {
     rerender(<AiAgentPanel projectId="proj-1" canEdit={false} />);
     const textarea = screen.getByPlaceholderText(/Read-only access/i) as HTMLTextAreaElement;
     expect(textarea.disabled).toBe(true);
+  });
+
+  it('supports switching to read-only Chat Mode and sending a question', async () => {
+    vi.mocked(aiApi.status).mockResolvedValue({
+      configured: true,
+      model: 'gemini-2.5-flash',
+      timeout_seconds: 90,
+      control_modes: ['autonomous', 'interactive'],
+      target_modes: ['cloud', 'local'],
+    });
+    vi.mocked(aiApi.context).mockResolvedValue({
+      project_id: 'proj-1',
+      stage: 'idle',
+      requirements: '',
+      plan_markdown: '',
+      implemented_files: [],
+      conversation: [],
+      pending_proposals: [],
+    });
+    vi.mocked(aiApi.usage).mockResolvedValue({
+      requests: 0,
+      prompt_tokens: 0,
+      candidates_tokens: 0,
+      total_tokens: 0,
+      model: 'gemini-2.5-flash',
+    });
+    vi.mocked(aiApi.chat).mockResolvedValue({
+      mode: 'chat',
+      answer: 'This component renders the main dashboard.',
+      usage: { total_tokens: 12 },
+      referenced_files: ['src/App.tsx'],
+    });
+
+    render(<AiAgentPanel projectId="proj-1" canEdit={false} activeFilePath="src/App.tsx" />);
+    await screen.findByText('gemini-2.5-flash');
+
+    fireEvent.click(screen.getByRole('button', { name: /Chat Mode/i }));
+    const textarea = screen.getByPlaceholderText(/Ask a coding question/i) as HTMLTextAreaElement;
+    expect(textarea.disabled).toBe(false);
+    fireEvent.change(textarea, { target: { value: 'Explain App.tsx' } });
+    fireEvent.click(screen.getByRole('button', { name: /Ask Chat/i }));
+
+    await waitFor(() => {
+      expect(aiApi.chat).toHaveBeenCalledWith({
+        project_id: 'proj-1',
+        prompt: 'Explain App.tsx',
+        attached_files: ['src/App.tsx'],
+      });
+    });
+    expect(await screen.findByText(/This component renders the main dashboard/i)).toBeTruthy();
   });
 });
