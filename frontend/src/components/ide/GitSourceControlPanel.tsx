@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -68,6 +68,10 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const [diffModal, setDiffModal] = useState<{ path: string; staged: boolean; diff: string } | null>(null);
+  const onStatusSummaryRef = useRef(onStatusSummary);
+  useEffect(() => {
+    onStatusSummaryRef.current = onStatusSummary;
+  }, [onStatusSummary]);
 
   const refreshGitState = useCallback(async () => {
     setLoading(true);
@@ -79,14 +83,14 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
       ]);
       setGitStatus(st);
       setBranches(br);
-      onStatusSummary?.(st.files.length, st.branch || null);
+      onStatusSummaryRef.current?.(st.files.length, st.branch || null);
       if (!st.linked) {
         try {
           const synced = await githubApi.repositories();
           setRepos(synced);
-          if (synced.length > 0 && !selectedRepoId) {
-            setSelectedRepoId(synced[0].id);
-            setSelectedBranch(synced[0].default_branch || 'main');
+          if (synced.length > 0) {
+            setSelectedRepoId((prev) => prev || synced[0].id);
+            setSelectedBranch((prev) => prev || synced[0].default_branch || 'main');
           }
         } catch {
           // User may not have connected GitHub yet
@@ -97,7 +101,7 @@ export const GitSourceControlPanel: React.FC<GitSourceControlPanelProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [project.id, onStatusSummary, selectedRepoId]);
+  }, [project.id]);
 
   useEffect(() => {
     void refreshGitState();

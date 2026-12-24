@@ -16,7 +16,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from uuid import UUID
 
 import httpx
@@ -1101,6 +1101,26 @@ def _hash_oauth_state(raw_state: str) -> str:
     return hashlib.sha256(raw_state.strip().encode("utf-8")).hexdigest()
 
 
+def _sanitize_oauth_redirect(redirect_to: Optional[str]) -> str:
+    default_url = f"{settings.effective_frontend_url}/settings?tab=integrations"
+    raw = (redirect_to or "").strip()
+    if not raw:
+        return default_url
+    if raw.startswith("/") and not raw.startswith("//"):
+        return f"{settings.effective_frontend_url}{raw}"[:500]
+    parsed = urlparse(raw)
+    allowed_origins = {
+        settings.effective_frontend_url.rstrip("/"),
+        settings.FRONTEND_ORIGIN.rstrip("/"),
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    }
+    origin = f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+    if parsed.scheme in ("http", "https") and origin in allowed_origins:
+        return raw[:500]
+    return default_url[:500]
+
+
 async def create_github_oauth_authorize_url(
     current_user: User,
     include_private: bool,
@@ -1119,7 +1139,7 @@ async def create_github_oauth_authorize_url(
         supabase_user_id=current_user.supabase_user_id,
         state_token_hash=_hash_oauth_state(raw_state),
         scopes=scopes,
-        redirect_to=(redirect_to or f"{settings.effective_frontend_url}/settings?tab=integrations")[:500],
+        redirect_to=_sanitize_oauth_redirect(redirect_to),
         expires_at=now + timedelta(minutes=10),
     )
     db.add(state_row)

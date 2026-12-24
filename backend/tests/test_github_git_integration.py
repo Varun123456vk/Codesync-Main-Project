@@ -380,3 +380,35 @@ async def test_owner_only_git_permissions_all_roles(tmp_path: Path, monkeypatch)
         await db.delete(editor)
         await db.delete(viewer)
         await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_security_hardening_oauth_redirect_branch_flags_and_terminal_bash(tmp_path):
+    from app.integrations.github_service import _sanitize_oauth_redirect
+    from app.integrations.github_git_service import _validate_branch_name
+    from app.execution.workspace_runner import SUBPROCESS_COMMANDS, TerminalSession, workspace_terminal_manager
+
+    # 1. Open redirect attempts must fall back to safe frontend settings URL
+    assert "evil.com" not in _sanitize_oauth_redirect("https://evil.com/phish")
+    assert "evil.com" not in _sanitize_oauth_redirect("//evil.com/phish")
+    assert _sanitize_oauth_redirect("/dashboard").endswith("/dashboard")
+
+    # 2. Git flag injection via leading hyphen or invalid ref chars must raise 400
+    for bad_branch in ("--orphan", "-f", "feat..evil", "feat branch", "feat~1"):
+        with pytest.raises(HTTPException) as exc:
+            _validate_branch_name(bad_branch)
+        assert exc.value.status_code == 400
+    assert _validate_branch_name("feature/auth-fix") == "feature/auth-fix"
+
+    # 3. `bash` must not be permitted in sandboxed workspace terminal runner
+    assert "bash" not in SUBPROCESS_COMMANDS
+    sess = TerminalSession(
+        session_id="sec-test",
+        project_id="sec-proj",
+        user_id="sec-user",
+        workspace_root=tmp_path,
+        cwd=tmp_path,
+    )
+    res = await workspace_terminal_manager.execute_command(sess, "bash -c echo_hi")
+    assert res["exit_code"] == 126
+    assert "not permitted" in res["stderr"]

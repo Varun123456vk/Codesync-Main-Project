@@ -50,7 +50,6 @@ SUBPROCESS_COMMANDS = {
     "dotnet",
     "php",
     "sqlite3",
-    "bash",
 }
 
 BUILTIN_COMMANDS = {

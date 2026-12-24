@@ -279,6 +279,7 @@ async def _sync_workdir_back_to_db(project: Project, repo_dir: Path, author: Use
     files_res = await db.execute(select(ProjectFile).where(ProjectFile.project_id == project.id))
     by_path = {pf.path.lstrip("/\\").replace("\\", "/"): pf for pf in files_res.scalars().all()}
     updated_count = 0
+    changed_events: List[Tuple[str, str, str, int]] = []
 
     for disk_file in repo_dir.rglob("*"):
         if ".git" in disk_file.parts or disk_file.is_dir():
@@ -304,6 +305,9 @@ async def _sync_workdir_back_to_db(project: Project, repo_dir: Path, author: Use
                         version_hash=new_hash,
                     )
                 )
+                room_id = f"{project.id}:{existing.id}"
+                collab_manager.doc_texts[room_id] = text_val
+                changed_events.append(("file_updated", str(existing.id), rel, existing.revision))
                 updated_count += 1
         else:
             pf = ProjectFile(
@@ -319,9 +323,23 @@ async def _sync_workdir_back_to_db(project: Project, repo_dir: Path, author: Use
                 content_hash=new_hash,
             )
             db.add(pf)
+            await db.flush()
+            changed_events.append(("file_created", str(pf.id), rel, 1))
             updated_count += 1
 
     await db.commit()
+    for ev_type, fid, rel_path, rev in changed_events:
+        await collab_manager.broadcast_project_event(
+            str(project.id),
+            {
+                "type": ev_type,
+                "project_id": str(project.id),
+                "file_id": fid,
+                "file_path": rel_path,
+                "revision": rev,
+                "updated_by": author.full_name or author.name or author.username,
+            },
+        )
     return updated_count
 
 
@@ -675,6 +693,20 @@ async def list_local_branches(project_id: UUID, current_user: User, db: AsyncSes
     return branches
 
 
+def _validate_branch_name(raw_name: str) -> str:
+    clean = (raw_name or "").strip()
+    if (
+        not clean
+        or clean.startswith("-")
+        or clean.endswith(".")
+        or clean.endswith(".lock")
+        or ".." in clean
+        or any(ch in clean for ch in (" ", "\t", "\n", "\r", "~", "^", ":", "\\", "?", "*", "["))
+    ):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid branch name.")
+    return clean
+
+
 async def create_branch(
     project_id: UUID,
     name: str,
@@ -683,9 +715,7 @@ async def create_branch(
     db: AsyncSession,
 ) -> List[GitBranchResponse]:
     project = await _require_project_access(project_id, current_user, db, require_write=True)
-    clean_name = (name or "").strip()
-    if not clean_name or " " in clean_name or ".." in clean_name:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid branch name.")
+    clean_name = _validate_branch_name(name)
     async with _get_project_lock(project_id):
         repo_dir, _ = await _ensure_repo_initialized(project, current_user, db)
         args = ["checkout", "-b", clean_name] if checkout else ["branch", clean_name]
@@ -709,9 +739,7 @@ async def create_branch(
 
 async def checkout_branch(project_id: UUID, branch: str, current_user: User, db: AsyncSession) -> GitStatusResponse:
     project = await _require_project_access(project_id, current_user, db, require_write=True)
-    clean_branch = (branch or "").strip()
-    if not clean_branch:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Branch name is required.")
+    clean_branch = _validate_branch_name(branch)
     async with _get_project_lock(project_id):
         repo_dir, _ = await _ensure_repo_initialized(project, current_user, db)
         rc, _, err = await _run_git(repo_dir, ["checkout", clean_branch])
